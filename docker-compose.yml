@@ -1,0 +1,11 @@
+services:
+  biztools-hub:
+    build: .
+    container_name: biztools-hub
+    restart: unless-stopped
+    networks:
+      - web_proxy
+
+networks:
+  web_proxy:
+    external: true
