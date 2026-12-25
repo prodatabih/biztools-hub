@@ -220,6 +220,33 @@
       box-shadow: 0 18px 38px -16px rgba(2, 6, 23, 0.8), 0 0 28px -12px var(--accent-glow);
     }
 
+    .tool-card-active {
+      text-decoration: none;
+      color: inherit;
+      cursor: pointer;
+      border-color: rgba(56, 189, 248, 0.34);
+      background:
+        linear-gradient(180deg, rgba(56, 189, 248, 0.06) 0%, rgba(16, 185, 129, 0.04) 100%),
+        var(--surface);
+      box-shadow: 0 10px 30px -16px rgba(2, 6, 23, 0.75), 0 0 24px -14px rgba(56, 189, 248, 0.28);
+    }
+
+    .tool-card-active:hover {
+      transform: translateY(-4px);
+      background:
+        linear-gradient(180deg, rgba(56, 189, 248, 0.1) 0%, rgba(16, 185, 129, 0.06) 100%),
+        var(--surface-hover);
+      border-color: rgba(56, 189, 248, 0.65);
+      box-shadow: 0 22px 42px -14px rgba(2, 6, 23, 0.88), 0 0 34px -10px rgba(56, 189, 248, 0.38);
+    }
+
+    .tool-card-active:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 3px;
+      border-color: rgba(56, 189, 248, 0.75);
+      box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.2);
+    }
+
     .card-top {
       display: flex;
       align-items: flex-start;
@@ -258,6 +285,13 @@
       white-space: nowrap;
     }
 
+    .status-active {
+      color: #6ee7b7;
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.24), rgba(56, 189, 248, 0.2));
+      border: 1px solid rgba(16, 185, 129, 0.55);
+      box-shadow: 0 0 16px -4px rgba(16, 185, 129, 0.45);
+    }
+
     .status-soon {
       color: var(--accent-emerald);
       background: rgba(16, 185, 129, 0.12);
@@ -268,6 +302,19 @@
       color: var(--accent-amber);
       background: rgba(245, 158, 11, 0.12);
       border: 1px solid rgba(245, 158, 11, 0.26);
+    }
+
+    .card-cta {
+      display: inline-flex;
+      align-items: center;
+      font-weight: 600;
+      color: var(--accent);
+      transition: transform 0.2s ease, color 0.2s ease;
+    }
+
+    .tool-card-active:hover .card-cta {
+      color: #7dd3fc;
+      transform: translateX(3px);
     }
 
     .tool-card h3 {
@@ -365,7 +412,7 @@
       <section class="hero" aria-labelledby="hero-title">
         <div class="badge">
           <span class="badge-dot" aria-hidden="true"></span>
-          <span>Uskoro dostupno</span>
+          <span>Aktivna platforma • Novi moduli u pripremi</span>
         </div>
         <h1 id="hero-title">BizTools.ba</h1>
         <p>Praktični poslovni alati, kalkulatori i finansijske analize za poslovanje u BiH i regionu.</p>
@@ -373,7 +420,7 @@
 
       <section aria-labelledby="tools-heading">
         <div class="section-heading">
-          <h2 id="tools-heading">Najavljeni moduli i alati</h2>
+          <h2 id="tools-heading">Poslovni moduli i alati</h2>
           <div class="section-line" aria-hidden="true"></div>
         </div>
 
@@ -425,7 +472,7 @@
             </div>
           </article>
 
-          <article class="tool-card">
+          <a class="tool-card tool-card-active" href="https://bilans.biztools.ba">
             <div>
               <div class="card-top">
                 <div class="icon-box" aria-hidden="true">
@@ -434,16 +481,16 @@
                     <path d="M7 15l4-4 3 3 5-6" />
                   </svg>
                 </div>
-                <span class="status-pill status-soon">Uskoro</span>
+                <span class="status-pill status-active">Aktivno</span>
               </div>
               <h3>Analiza bilansa</h3>
               <p>Automatski finansijski pokazatelji likvidnosti, zaduženosti, aktivnosti i profitabilnosti iz bilansnih pozicija.</p>
             </div>
             <div class="card-meta">
               <span class="route-code">bilans.biztools.ba</span>
-              <span>uskoro</span>
+              <span class="card-cta">Otvori alat →</span>
             </div>
-          </article>
+          </a>
 
           <article class="tool-card">
             <div>
