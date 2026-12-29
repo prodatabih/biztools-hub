@@ -11,6 +11,20 @@ export interface ModuleMenuItem {
   to: string;
   permissions?: string[];
   alwaysVisible?: boolean;
+  hiddenWith?: string[];
+}
+
+export interface ModulePublicCard {
+  title: string;
+  description: string;
+  publicRoute: string;
+  actionLabel: string;
+}
+
+export interface ModuleExtensionTab {
+  key: string;
+  label: string;
+  render: (context: { tenantId: string; entityId: string }) => ReactNode;
 }
 
 export interface ModuleManifest {
@@ -20,4 +34,7 @@ export interface ModuleManifest {
   routes: ModuleRouteDefinition[];
   publicRoutes?: ModuleRouteDefinition[];
   menuItems: ModuleMenuItem[];
+  publicCard?: ModulePublicCard;
+  partnerExtensionTabs?: ModuleExtensionTab[];
+  accountExtensionTabs?: ModuleExtensionTab[];
 }

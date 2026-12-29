@@ -10,4 +10,8 @@
     <ProjectReference Include="..\BizTools.Core.Contracts\BizTools.Core.Contracts.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Identity.Stores" Version="8.0.14" />
+  </ItemGroup>
+
 </Project>

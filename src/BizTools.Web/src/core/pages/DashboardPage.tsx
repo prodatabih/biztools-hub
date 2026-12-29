@@ -1,0 +1,228 @@
+import { useState, type FormEvent } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { coreApi } from '../lib/api';
+import { useTenant } from '../lib/tenant';
+import {
+  Badge,
+  Button,
+  Card,
+  CardHeader,
+  EmptyState,
+  ErrorNotice,
+  Input,
+  Spinner,
+  Table,
+  Td,
+  Th,
+  Toolbar,
+  type SemanticTone
+} from '../components/ui';
+
+function toTone(raw: string): SemanticTone {
+  if (raw === 'good' || raw === 'warn' || raw === 'bad' || raw === 'accent') return raw;
+  return 'neutral';
+}
+
+export function DashboardPage() {
+  const { activeTenantId } = useTenant();
+
+  const query = useQuery({
+    queryKey: ['core', 'dashboard', activeTenantId],
+    queryFn: () => coreApi.dashboard(activeTenantId ?? undefined)
+  });
+
+  if (query.isLoading) return <Spinner />;
+  if (query.isError) return <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />;
+
+  const data = query.data!;
+
+  return (
+    <div className="space-y-4">
+      <div>
+        <h2 className="text-xl font-semibold text-ink">Komandna tabla</h2>
+        <p className="text-sm text-ink-soft">
+          {data.tenantName ? `Aktivna firma: ${data.tenantName}` : 'Pregled platforme BizTools OS'}
+        </p>
+      </div>
+
+      {/* Osnovni pokazatelji jezgre */}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Card className="p-4">
+          <div className="text-xs font-medium text-ink-soft">Aktivne firme</div>
+          <div className="mt-1 text-xl font-semibold text-ink tabular">{data.totalTenants}</div>
+        </Card>
+        <Card className="p-4">
+          <div className="text-xs font-medium text-ink-soft">Poslovni partneri</div>
+          <div className="mt-1 text-xl font-semibold text-ink tabular">{data.activePartners}</div>
+        </Card>
+        <Card className="p-4">
+          <div className="text-xs font-medium text-ink-soft">Konta u kontnom planu</div>
+          <div className="mt-1 text-xl font-semibold text-ink tabular">{data.companyAccountsCount}</div>
+        </Card>
+        <Card className="p-4">
+          <div className="text-xs font-medium text-ink-soft">Nepročitana obavještenja</div>
+          <div className="mt-1 text-xl font-semibold text-ink tabular">{data.unreadNotifications}</div>
+        </Card>
+      </div>
+
+      {/* Brze akcije */}
+      {data.quickActions.length > 0 && (
+        <Card>
+          <CardHeader title="Brze akcije" description="Najčešće radnje za odabranu firmu." />
+          <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
+            {data.quickActions.map((a) => (
+              <Link
+                key={a.key}
+                to={a.routeUrl}
+                className="rounded border border-rule bg-surface p-3 hover:bg-surface-2"
+              >
+                <div className="text-sm font-semibold text-accent">{a.label}</div>
+                <div className="mt-0.5 text-xs text-ink-soft">{a.description}</div>
+              </Link>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {/* Dinamički widgeti aktivnih modula */}
+      <Card>
+        <CardHeader
+          title="Widgeti aktivnih modula"
+          description="Moduli aktivirani za ovu firmu automatski registruju svoje sažetke na ovom ekranu."
+        />
+        {data.widgets.length === 0 ? (
+          <EmptyState
+            title="Nema aktivnih modulskih widgeta"
+            description="Kada se uključe moduli (Kamatni list, Analiza bilansa…) za ovu firmu, njihovi KPI sažeci će se automatski prikazati ovdje."
+            action={
+              <Link to="/firme">
+                <Button variant="secondary">Upravljaj firmama i modulima</Button>
+              </Link>
+            }
+          />
+        ) : (
+          <div className="grid grid-cols-1 gap-4 p-4 md:grid-cols-2">
+            {data.widgets.map((w) => (
+              <div key={`${w.moduleKey}-${w.widgetKey}`} className="rounded border border-rule p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="text-base font-semibold text-ink">{w.title}</h3>
+                    {w.subtitle && <p className="text-xs text-ink-soft">{w.subtitle}</p>}
+                  </div>
+                  <Badge tone="accent">{w.moduleKey}</Badge>
+                </div>
+                <div className="mt-3 grid grid-cols-2 gap-2">
+                  {w.metrics.map((m, idx) => (
+                    <div key={idx} className="rounded border border-rule bg-surface-2 p-2">
+                      <div className="text-xs text-ink-soft">{m.label}</div>
+                      <div className="mt-0.5 flex items-center gap-1.5">
+                        <Badge tone={toTone(m.tone)}>{m.value}</Badge>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                {w.linkUrl && (
+                  <div className="mt-3">
+                    <Link to={w.linkUrl} className="text-xs font-medium text-accent hover:text-accent-ink">
+                      {w.linkLabel ?? 'Otvori detalje →'}
+                    </Link>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+    </div>
+  );
+}
+
+export function SearchPage() {
+  const [params, setParams] = useSearchParams();
+  const { activeTenantId } = useTenant();
+  const queryTerm = params.get('q') ?? '';
+  const [inputValue, setInputValue] = useState(queryTerm);
+
+  const searchQuery = useQuery({
+    queryKey: ['core', 'search', activeTenantId, queryTerm],
+    queryFn: () => coreApi.search(queryTerm, activeTenantId ?? undefined),
+    enabled: queryTerm.trim().length >= 2
+  });
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    setParams(inputValue.trim() ? { q: inputValue.trim() } : {});
+  };
+
+  return (
+    <Card>
+      <CardHeader
+        title="Univerzalna pretraga"
+        description="Jednim upitom pretražite firme, poslovne partnere, kontni plan i aktivne module."
+      />
+      <Toolbar>
+        <form onSubmit={handleSubmit} className="flex w-full flex-wrap items-center gap-2">
+          <Input
+            value={inputValue}
+            onChange={(e) => setInputValue(e.target.value)}
+            placeholder="Unesite najmanje 2 znaka (naziv, šifra, JIB, konto…)"
+            className="flex-1 min-w-56"
+          />
+          <Button type="submit" variant="primary">
+            Pretraži
+          </Button>
+        </form>
+      </Toolbar>
+
+      {queryTerm.trim().length < 2 ? (
+        <EmptyState
+          title="Unesite pojam za pretragu"
+          description="Pretraga obuhvata sve dostupne firme, poslovne partnere, kontni plan i registrovane module."
+        />
+      ) : searchQuery.isLoading ? (
+        <Spinner />
+      ) : searchQuery.isError ? (
+        <div className="p-4">
+          <ErrorNotice error={searchQuery.error} onRetry={() => void searchQuery.refetch()} />
+        </div>
+      ) : (searchQuery.data?.length ?? 0) === 0 ? (
+        <EmptyState
+          title="Nema rezultata"
+          description={`Za pojam "${queryTerm}" nije pronađen nijedan zapis u aktivnom opsegu.`}
+        />
+      ) : (
+        <Table>
+          <thead>
+            <tr>
+              <Th>Tip</Th>
+              <Th>Naziv</Th>
+              <Th>Detalji</Th>
+              <Th>Modul</Th>
+              <Th align="right">Akcija</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {searchQuery.data!.map((hit) => (
+              <tr key={`${hit.moduleKey}-${hit.entityType}-${hit.entityId}`} className="hover:bg-surface-2">
+                <Td>
+                  <Badge tone="neutral">{hit.entityType}</Badge>
+                </Td>
+                <Td className="font-medium">{hit.title}</Td>
+                <Td className="text-ink-soft">{hit.subtitle ?? '—'}</Td>
+                <Td>
+                  <Badge tone="accent">{hit.moduleKey}</Badge>
+                </Td>
+                <Td align="right">
+                  <Link to={hit.routeUrl} className="text-xs font-medium text-accent hover:text-accent-ink">
+                    Otvori
+                  </Link>
+                </Td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      )}
+    </Card>
+  );
+}

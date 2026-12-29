@@ -2,13 +2,12 @@ using System.Net;
 using System.Text.Json;
 using BizTools.Core.Contracts.Modules;
 using BizTools.Core.Contracts.Security;
-using Microsoft.AspNetCore.Mvc.Testing;
 using Xunit;
 
 namespace BizTools.Core.Tests;
 
-public sealed class HealthEndpointTests(WebApplicationFactory<Program> factory)
-    : IClassFixture<WebApplicationFactory<Program>>
+[Collection("PostgresCore")]
+public sealed class HealthEndpointTests(PostgresCoreWebApplicationFactory factory)
 {
     [Theory]
     [InlineData("/health")]
@@ -20,6 +19,7 @@ public sealed class HealthEndpointTests(WebApplicationFactory<Program> factory)
         var response = await client.GetAsync(route);
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.True(response.Headers.Contains("X-Correlation-Id"));
 
         var body = await response.Content.ReadAsStringAsync();
         using var doc = JsonDocument.Parse(body);
