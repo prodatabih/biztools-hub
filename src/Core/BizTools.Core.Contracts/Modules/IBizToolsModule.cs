@@ -26,6 +26,7 @@ public interface IBizToolsModule
     bool IsPublicAvailable { get; }
     bool DefaultEnabledForNewTenants { get; }
     IReadOnlyCollection<string> Permissions { get; }
+    IReadOnlyCollection<Type> McpToolTypes => [];
 
     void RegisterServices(IServiceCollection services, IConfiguration configuration);
     Task MigrateAndSeedAsync(IServiceProvider serviceProvider, CancellationToken cancellationToken = default);

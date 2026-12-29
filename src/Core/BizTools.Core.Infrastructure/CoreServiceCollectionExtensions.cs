@@ -30,6 +30,7 @@ public static class CoreServiceCollectionExtensions
 
         services.AddSingleton<IRlsBypassAccessor, RlsBypassAccessor>();
         services.AddSingleton<PostgresRlsConnectionInterceptor>();
+        services.AddSingleton<IRlsContextProvider>(sp => sp.GetRequiredService<PostgresRlsConnectionInterceptor>());
 
         services.AddDbContext<CoreDbContext>((sp, options) =>
         {
@@ -67,6 +68,7 @@ public static class CoreServiceCollectionExtensions
 
         services.AddScoped<IEventBus, InProcessEventBus>();
         services.AddScoped<TenantScopeService>();
+        services.AddScoped<ITenantScopeGuard>(sp => sp.GetRequiredService<TenantScopeService>());
         services.AddScoped<IModuleEntitlementService, ModuleEntitlementService>();
 
         services.AddScoped<AuditService>();

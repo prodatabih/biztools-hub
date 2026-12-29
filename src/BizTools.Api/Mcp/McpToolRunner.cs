@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Text.Json;
 using BizTools.Core.Application.Abstractions;
 using BizTools.Core.Contracts.Common;
+using BizTools.Core.Contracts.Mcp;
 using BizTools.Core.Contracts.Platform;
 using BizTools.Core.Domain.Entities;
 using BizTools.Core.Infrastructure.Persistence;
@@ -16,7 +17,7 @@ namespace BizTools.Api.Mcp;
 public sealed class McpToolRunner(
     ICurrentUser currentUser,
     IServiceScopeFactory scopeFactory,
-    ILogger<McpToolRunner> logger)
+    ILogger<McpToolRunner> logger) : IMcpToolRunner
 {
     public async Task<string> RunAsync<T>(
         string toolName,

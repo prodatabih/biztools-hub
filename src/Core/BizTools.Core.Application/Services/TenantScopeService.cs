@@ -13,7 +13,7 @@ namespace BizTools.Core.Application.Services;
 /// </summary>
 public sealed class TenantScopeService(
     ICoreDbContext db,
-    ICurrentUser currentUser)
+    ICurrentUser currentUser) : ITenantScopeGuard
 {
     public async Task EnsureCanReadTenantAsync(Guid tenantId, CancellationToken ct = default)
     {
@@ -47,6 +47,21 @@ public sealed class TenantScopeService(
 
         if (access.AccessLevel != TenantAccessLevel.Full)
             throw DomainException.Forbidden("tenant.read_only", "Imate samo pravo pregleda (ReadOnly) za ovu firmu.");
+    }
+
+    public async Task<TenantHeaderDto> GetTenantHeaderAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        await EnsureCanReadTenantAsync(tenantId, ct);
+
+        var t = await db.Tenants
+            .AsNoTracking()
+            .Where(x => x.Id == tenantId)
+            .Select(x => new TenantHeaderDto(
+                x.Id, x.Code, x.Name, x.TaxIdJib, x.Address, x.City, x.Jurisdiction, x.Currency))
+            .FirstOrDefaultAsync(ct)
+            ?? throw DomainException.NotFound("tenant.not_found", "Firma nije pronađena.");
+
+        return t;
     }
 }
 

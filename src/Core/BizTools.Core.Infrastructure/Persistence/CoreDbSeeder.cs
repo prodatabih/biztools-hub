@@ -67,13 +67,21 @@ public static class CoreDbSeeder
             await SeedRegulatoryRatesAsync(db, ct);
             await SeedPublicHolidaysAsync(db, ct);
 
+            var moduleAssignedAll = permissionRegistry.All
+                .Where(p => !CorePermissions.All.Contains(p) && p.Contains(".assigned.", StringComparison.Ordinal))
+                .ToList();
+            var moduleAssignedReadExport = moduleAssignedAll
+                .Where(p => p.EndsWith(".read", StringComparison.Ordinal) || p.EndsWith(".export", StringComparison.Ordinal))
+                .ToList();
+
             await EnsureRoleAsync(db, roleManager, AdminRoleName,
                 "Puni pristup svim firmama, modulima, šifarnicima, korisnicima, ulogama i revizijskom logu.",
                 permissionRegistry.All, ct);
 
             await EnsureRoleAsync(db, roleManager, AccountantRoleName,
                 "Operativni rad za dodijeljene firme (partneri, kontni plan, aktivni moduli i MCP pristup).",
-                [
+                new[]
+                {
                     CorePermissions.TenantsAssignedRead,
                     CorePermissions.PartnersAssignedRead,
                     CorePermissions.PartnersAssignedWrite,
@@ -82,21 +90,23 @@ public static class CoreDbSeeder
                     CorePermissions.RegulatoryAllRead,
                     CorePermissions.ModulesAssignedRead,
                     CorePermissions.McpUse
-                ], ct);
+                }.Concat(moduleAssignedAll), ct);
 
             await EnsureRoleAsync(db, roleManager, ViewerRoleName,
-                "Read-only pregled dodijeljenih firmi, partnera i kontnog plana.",
-                [
+                "Read-only pregled dodijeljenih firmi, partnera, kontnog plana i modula.",
+                new[]
+                {
                     CorePermissions.TenantsAssignedRead,
                     CorePermissions.PartnersAssignedRead,
                     CorePermissions.AccountsAssignedRead,
                     CorePermissions.RegulatoryAllRead,
                     CorePermissions.ModulesAssignedRead
-                ], ct);
+                }.Concat(moduleAssignedReadExport), ct);
 
             await EnsureRoleAsync(db, roleManager, SelfServiceRoleName,
                 "Samostalni korisnik: upravlja isključivo svojim firmama, partnerima, kontnim planom i modulima.",
-                [
+                new[]
+                {
                     CorePermissions.TenantsAssignedRead,
                     CorePermissions.TenantsAssignedWrite,
                     CorePermissions.PartnersAssignedRead,
@@ -106,7 +116,7 @@ public static class CoreDbSeeder
                     CorePermissions.RegulatoryAllRead,
                     CorePermissions.ModulesAssignedRead,
                     CorePermissions.McpUse
-                ], ct);
+                }.Concat(moduleAssignedAll), ct);
 
             await SeedConfiguredAdminAsync(userManager, configuration);
 

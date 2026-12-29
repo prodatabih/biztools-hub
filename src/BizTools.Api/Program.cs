@@ -5,15 +5,15 @@ using BizTools.Api.Security;
 using BizTools.Core.Contracts.Platform;
 using BizTools.Core.Infrastructure;
 using BizTools.Core.Infrastructure.Persistence;
+using BizTools.Modules.Kamate;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddScoped<ICurrentUser, HttpCurrentUser>();
 builder.Services.AddBizToolsCore(builder.Configuration);
 
-// Ovdje se u Fazi 2 i 3 jednolinijski dodaju moduli:
-// builder.Services.AddBizToolsModule<KamateModule>(builder.Configuration);
-// builder.Services.AddBizToolsModule<BilansModule>(builder.Configuration);
+// Jednolinijska registracija poslovnih modula
+builder.Services.AddBizToolsModule<KamateModule>(builder.Configuration);
 
 builder.Services.ConfigureApplicationCookie(options =>
 {
@@ -47,11 +47,19 @@ builder.Services.ConfigureApplicationCookie(options =>
 
 builder.Services.AddBizToolsMcp();
 
-builder.Services.AddControllers()
+var mvcBuilder = builder.Services.AddControllers()
     .AddJsonOptions(options =>
     {
         options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
     });
+
+foreach (var modInstance in builder.Services
+    .Where(sd => sd.ServiceType == typeof(BizTools.Core.Contracts.Modules.IBizToolsModule) && sd.ImplementationInstance is BizTools.Core.Contracts.Modules.IBizToolsModule)
+    .Select(sd => (BizTools.Core.Contracts.Modules.IBizToolsModule)sd.ImplementationInstance!)
+    .DistinctBy(m => m.GetType().Assembly))
+{
+    mvcBuilder.AddApplicationPart(modInstance.GetType().Assembly);
+}
 
 var app = builder.Build();
 

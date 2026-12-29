@@ -1,6 +1,39 @@
+using System.Data.Common;
 using BizTools.Core.Contracts.Common;
 
 namespace BizTools.Core.Contracts.Platform;
+
+/// <summary>
+/// Osnovni zaglavni podaci firme (povjerioca/vlasnika) dostupni modulima bez direktnog pristupa core.tenants tabeli.
+/// </summary>
+public sealed record TenantHeaderDto(
+    Guid Id,
+    string Code,
+    string Name,
+    string TaxIdJib,
+    string? Address,
+    string? City,
+    Jurisdiction Jurisdiction,
+    string Currency);
+
+/// <summary>
+/// Centralna provjera prava pristupa firmi i dohvat njenih osnovnih podataka za module.
+/// </summary>
+public interface ITenantScopeGuard
+{
+    Task EnsureCanReadTenantAsync(Guid tenantId, CancellationToken ct = default);
+    Task EnsureCanWriteTenantAsync(Guid tenantId, CancellationToken ct = default);
+    Task<TenantHeaderDto> GetTenantHeaderAsync(Guid tenantId, CancellationToken ct = default);
+}
+
+/// <summary>
+/// Centralni PostgreSQL RLS kontekst koji svaki modul primjenjuje na konekciji svog DbContext-a.
+/// </summary>
+public interface IRlsContextProvider
+{
+    Task ApplyRlsContextAsync(DbConnection connection, CancellationToken ct = default);
+    void ApplyRlsContext(DbConnection connection);
+}
 
 /// <summary>
 /// Kontekst trenutno prijavljenog korisnika (cookie ili MCP token) dostupan Core servisima i modulima.

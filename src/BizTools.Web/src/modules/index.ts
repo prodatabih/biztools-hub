@@ -1,7 +1,9 @@
 import type { ModuleManifest } from './types';
+import { kamateModule } from './kamate/manifest';
 
 /**
  * Centralni registar frontend modula BizTools OS platforme (1 linija po modulu).
- * Moduli se dodaju u Fazi 2 (kamate) i Fazi 3 (bilans).
  */
-export const registeredModules: readonly ModuleManifest[] = [];
+export const registeredModules: readonly ModuleManifest[] = [
+  kamateModule
+];

@@ -1,5 +1,6 @@
 using System.Data.Common;
 using BizTools.Core.Application.Abstractions;
+using BizTools.Core.Contracts.Platform;
 using BizTools.Core.Domain.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -39,7 +40,7 @@ public sealed class RlsBypassAccessor : IRlsBypassAccessor
 /// </summary>
 public sealed class PostgresRlsConnectionInterceptor(
     IHttpContextAccessor httpContextAccessor,
-    IRlsBypassAccessor rlsBypass) : DbConnectionInterceptor
+    IRlsBypassAccessor rlsBypass) : DbConnectionInterceptor, IRlsContextProvider
 {
     public override async Task ConnectionOpenedAsync(
         DbConnection connection,
@@ -52,11 +53,16 @@ public sealed class PostgresRlsConnectionInterceptor(
 
     public override void ConnectionOpened(DbConnection connection, ConnectionEndEventData eventData)
     {
-        ApplyRlsContextAsync(connection, CancellationToken.None).GetAwaiter().GetResult();
+        ApplyRlsContext(connection);
         base.ConnectionOpened(connection, eventData);
     }
 
-    private async Task ApplyRlsContextAsync(DbConnection connection, CancellationToken ct)
+    public void ApplyRlsContext(DbConnection connection)
+    {
+        ApplyRlsContextAsync(connection, CancellationToken.None).GetAwaiter().GetResult();
+    }
+
+    public async Task ApplyRlsContextAsync(DbConnection connection, CancellationToken ct = default)
     {
         var httpContext = httpContextAccessor.HttpContext;
         var user = httpContext?.User;

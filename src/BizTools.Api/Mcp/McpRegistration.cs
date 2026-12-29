@@ -1,6 +1,8 @@
 using System.Threading.RateLimiting;
 using BizTools.Api.Mcp.Tools;
 using BizTools.Api.Security;
+using BizTools.Core.Contracts.Mcp;
+using BizTools.Core.Contracts.Modules;
 using BizTools.Core.Domain.Security;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.RateLimiting;
@@ -11,6 +13,7 @@ public static class McpRegistration
 {
     public const string McpPolicyName = "Mcp";
     public const string McpRateLimitPolicyName = "mcp";
+    public const string PublicCalcRateLimitPolicyName = "public-calc";
 
     public const string ServerInstructions =
         "BizTools OS je jedinstvena modularna poslovna platforma za BiH (firme, poslovni partneri, kontni plan, regulatorne stope i aktivni poslovni moduli). " +
@@ -53,11 +56,24 @@ public static class McpRegistration
                     AutoReplenishment = true
                 });
             });
+
+            options.AddPolicy(PublicCalcRateLimitPolicyName, httpContext =>
+            {
+                var partitionKey = httpContext.Connection.RemoteIpAddress?.ToString() ?? "anonymous";
+                return RateLimitPartition.GetFixedWindowLimiter(partitionKey, _ => new FixedWindowRateLimiterOptions
+                {
+                    PermitLimit = 60,
+                    Window = TimeSpan.FromMinutes(1),
+                    QueueLimit = 0,
+                    AutoReplenishment = true
+                });
+            });
         });
 
         services.AddScoped<McpToolRunner>();
+        services.AddScoped<IMcpToolRunner>(sp => sp.GetRequiredService<McpToolRunner>());
 
-        services.AddMcpServer(o =>
+        var mcpBuilder = services.AddMcpServer(o =>
             {
                 o.ServerInfo = new()
                 {
@@ -76,6 +92,19 @@ public static class McpRegistration
             .WithTools<McpRegulatoryTools>(McpOutput.Json)
             .WithTools<McpAdminTools>(McpOutput.Json)
             .WithTools<McpAuditTools>(McpOutput.Json);
+
+        // Automatska registracija MCP alata svih registrovanih IBizToolsModule modula
+        var moduleToolTypes = services
+            .Where(sd => sd.ServiceType == typeof(IBizToolsModule) && sd.ImplementationInstance is IBizToolsModule)
+            .Select(sd => (IBizToolsModule)sd.ImplementationInstance!)
+            .SelectMany(m => m.McpToolTypes)
+            .Distinct()
+            .ToArray();
+
+        if (moduleToolTypes.Length > 0)
+        {
+            mcpBuilder.WithTools(toolTypes: moduleToolTypes, serializerOptions: McpOutput.Json);
+        }
 
         return services;
     }
