@@ -12,6 +12,7 @@
     <ProjectReference Include="..\Core\BizTools.Core.Application\BizTools.Core.Application.csproj" />
     <ProjectReference Include="..\Core\BizTools.Core.Infrastructure\BizTools.Core.Infrastructure.csproj" />
     <ProjectReference Include="..\Modules\BizTools.Modules.Kamate\BizTools.Modules.Kamate.csproj" />
+    <ProjectReference Include="..\Modules\BizTools.Modules.Bilans\BizTools.Modules.Bilans.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -24,10 +25,7 @@
     <FrontendBuildInputs Include="$(WebDir)\index.html;$(WebDir)\package.json;$(WebDir)\vite.config.ts;$(WebDir)\tsconfig.json" />
   </ItemGroup>
 
-  <Target Name="BuildFrontend" BeforeTargets="Build"
-          Inputs="@(FrontendBuildInputs)"
-          Outputs="$(MSBuildProjectDirectory)\wwwroot\index.html"
-          Condition="'$(SkipFrontendBuild)' != 'true' And Exists('$(WebDir)\package.json')">
+  <Target Name="BuildFrontend" BeforeTargets="Build" Inputs="@(FrontendBuildInputs)" Outputs="$(MSBuildProjectDirectory)\wwwroot\index.html" Condition="'$(SkipFrontendBuild)' != 'true' And Exists('$(WebDir)\package.json')">
     <Message Importance="high" Text="BizTools.Web: Instalacija npm paketa..." Condition="!Exists('$(WebDir)\node_modules')" />
     <Exec Command="npm ci" WorkingDirectory="$(WebDir)" Condition="!Exists('$(WebDir)\node_modules')" />
     <Message Importance="high" Text="BizTools.Web: Build React frontenda u wwwroot..." />

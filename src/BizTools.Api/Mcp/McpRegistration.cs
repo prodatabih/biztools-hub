@@ -93,17 +93,28 @@ public static class McpRegistration
             .WithTools<McpAdminTools>(McpOutput.Json)
             .WithTools<McpAuditTools>(McpOutput.Json);
 
-        // Automatska registracija MCP alata svih registrovanih IBizToolsModule modula
-        var moduleToolTypes = services
+        // Automatska registracija MCP alata, promptova i resursa svih registrovanih IBizToolsModule modula
+        var registeredModules = services
             .Where(sd => sd.ServiceType == typeof(IBizToolsModule) && sd.ImplementationInstance is IBizToolsModule)
             .Select(sd => (IBizToolsModule)sd.ImplementationInstance!)
-            .SelectMany(m => m.McpToolTypes)
-            .Distinct()
             .ToArray();
 
+        var moduleToolTypes = registeredModules.SelectMany(m => m.McpToolTypes).Distinct().ToArray();
         if (moduleToolTypes.Length > 0)
         {
             mcpBuilder.WithTools(toolTypes: moduleToolTypes, serializerOptions: McpOutput.Json);
+        }
+
+        var modulePromptTypes = registeredModules.SelectMany(m => m.McpPromptTypes).Distinct().ToArray();
+        if (modulePromptTypes.Length > 0)
+        {
+            mcpBuilder.WithPrompts(promptTypes: modulePromptTypes, serializerOptions: McpOutput.Json);
+        }
+
+        var moduleResourceTypes = registeredModules.SelectMany(m => m.McpResourceTypes).Distinct().ToArray();
+        if (moduleResourceTypes.Length > 0)
+        {
+            mcpBuilder.WithResources((IEnumerable<Type>)moduleResourceTypes);
         }
 
         return services;

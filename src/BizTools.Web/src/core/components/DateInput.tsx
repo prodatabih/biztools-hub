@@ -71,7 +71,7 @@ function toDisplay(date: Date): string {
 
 export interface DateInputProps {
   id?: string;
-  value: string; // ISO yyyy-MM-dd ili prazan string
+  value: string | null; // ISO yyyy-MM-dd ili prazan/null
   onChange: (isoDate: string) => void;
   placeholder?: string;
   disabled?: boolean;

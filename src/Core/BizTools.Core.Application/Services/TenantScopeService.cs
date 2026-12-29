@@ -15,7 +15,10 @@ public sealed class TenantScopeService(
     ICoreDbContext db,
     ICurrentUser currentUser) : ITenantScopeGuard
 {
-    public async Task EnsureCanReadTenantAsync(Guid tenantId, CancellationToken ct = default)
+    public Task EnsureCanReadTenantAsync(Guid tenantId, CancellationToken ct = default) =>
+        EnsureCanReadTenantAsync(tenantId, null, ct);
+
+    public async Task EnsureCanReadTenantAsync(Guid tenantId, int? fiscalYear, CancellationToken ct = default)
     {
         if (!currentUser.IsAuthenticated)
             throw DomainException.NotFound("tenant.not_found", "Firma nije pronađena.");
@@ -26,11 +29,21 @@ public sealed class TenantScopeService(
         var exists = await db.Tenants.AsNoTracking().AnyAsync(t => t.Id == tenantId, ct);
         if (!exists)
             throw DomainException.NotFound("tenant.not_found", "Firma nije pronađena.");
+
+        if (fiscalYear.HasValue && !currentUser.HasAllTenantsAccess() && currentUser.UserId.HasValue)
+        {
+            var access = await db.UserTenantAccesses
+                .AsNoTracking()
+                .FirstOrDefaultAsync(x => x.UserId == currentUser.UserId.Value && x.TenantId == tenantId, ct);
+
+            if (access?.AllowedFiscalYear is int allowedYear && allowedYear != fiscalYear.Value)
+                throw DomainException.Forbidden("tenant.year_restricted", $"Vaš pristup ovoj firmi je ograničen isključivo na {allowedYear}. fiskalnu godinu.");
+        }
     }
 
     public async Task EnsureCanWriteTenantAsync(Guid tenantId, CancellationToken ct = default)
     {
-        await EnsureCanReadTenantAsync(tenantId, ct);
+        await EnsureCanReadTenantAsync(tenantId, null, ct);
 
         if (currentUser.HasAllTenantsAccess())
             return;
@@ -49,15 +62,27 @@ public sealed class TenantScopeService(
             throw DomainException.Forbidden("tenant.read_only", "Imate samo pravo pregleda (ReadOnly) za ovu firmu.");
     }
 
+    public async Task<int?> GetAllowedFiscalYearAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        if (currentUser.HasAllTenantsAccess() || currentUser.UserId is null)
+            return null;
+
+        var access = await db.UserTenantAccesses
+            .AsNoTracking()
+            .FirstOrDefaultAsync(x => x.UserId == currentUser.UserId.Value && x.TenantId == tenantId, ct);
+
+        return access?.AllowedFiscalYear;
+    }
+
     public async Task<TenantHeaderDto> GetTenantHeaderAsync(Guid tenantId, CancellationToken ct = default)
     {
-        await EnsureCanReadTenantAsync(tenantId, ct);
+        await EnsureCanReadTenantAsync(tenantId, null, ct);
 
         var t = await db.Tenants
             .AsNoTracking()
             .Where(x => x.Id == tenantId)
             .Select(x => new TenantHeaderDto(
-                x.Id, x.Code, x.Name, x.TaxIdJib, x.Address, x.City, x.Jurisdiction, x.Currency))
+                x.Id, x.Code, x.Name, x.TaxIdJib, x.Address, x.City, x.Jurisdiction, x.Currency, x.SizeCategory, x.IsVatPayer, x.IsVip))
             .FirstOrDefaultAsync(ct)
             ?? throw DomainException.NotFound("tenant.not_found", "Firma nije pronađena.");
 

@@ -5,6 +5,7 @@ using BizTools.Api.Security;
 using BizTools.Core.Contracts.Platform;
 using BizTools.Core.Infrastructure;
 using BizTools.Core.Infrastructure.Persistence;
+using BizTools.Modules.Bilans;
 using BizTools.Modules.Kamate;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -13,6 +14,7 @@ builder.Services.AddScoped<ICurrentUser, HttpCurrentUser>();
 builder.Services.AddBizToolsCore(builder.Configuration);
 
 // Jednolinijska registracija poslovnih modula
+builder.Services.AddBizToolsModule<BilansModule>(builder.Configuration);
 builder.Services.AddBizToolsModule<KamateModule>(builder.Configuration);
 
 builder.Services.ConfigureApplicationCookie(options =>

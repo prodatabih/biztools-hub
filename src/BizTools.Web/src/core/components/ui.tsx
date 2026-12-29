@@ -48,7 +48,7 @@ export function Field({
 }: {
   label: string;
   hint?: string;
-  error?: string;
+  error?: string | null;
   required?: boolean;
   htmlFor?: string;
   children: ReactNode;
@@ -208,17 +208,7 @@ export function Table({ children, className = '' }: { children: ReactNode; class
   );
 }
 
-export function Th({ children, align = 'left', className = '' }: { children?: ReactNode; align?: 'left' | 'right'; className?: string }) {
-  return (
-    <th
-      className={`border-b border-rule-strong px-3 py-2 text-xs font-semibold text-ink-soft ${align === 'right' ? 'text-right' : 'text-left'} ${className}`}
-    >
-      {children}
-    </th>
-  );
-}
-
-export function Td({
+export function Th({
   children,
   align = 'left',
   numeric = false,
@@ -230,11 +220,55 @@ export function Td({
   className?: string;
 }) {
   return (
+    <th
+      className={`border-b border-rule-strong px-3 py-2 text-xs font-semibold text-ink-soft whitespace-nowrap ${align === 'right' || numeric ? 'text-right' : 'text-left'} ${className}`}
+    >
+      {children}
+    </th>
+  );
+}
+
+export function Td({
+  children,
+  align = 'left',
+  numeric = false,
+  colSpan,
+  className = ''
+}: {
+  children?: ReactNode;
+  align?: 'left' | 'right';
+  numeric?: boolean;
+  colSpan?: number;
+  className?: string;
+}) {
+  return (
     <td
-      className={`border-b border-rule px-3 py-2 text-sm text-ink ${align === 'right' || numeric ? 'text-right tabular' : 'text-left'} ${className}`}
+      colSpan={colSpan}
+      className={`border-b border-rule px-3 py-2 text-sm text-ink ${align === 'right' || numeric ? 'text-right tabular whitespace-nowrap' : 'text-left'} ${className}`}
     >
       {children}
     </td>
+  );
+}
+
+export function Tr({
+  children,
+  clickable,
+  onClick,
+  className = ''
+}: {
+  children: ReactNode;
+  clickable?: boolean;
+  onClick?: () => void;
+  className?: string;
+}) {
+  return (
+    <tr
+      onClick={onClick}
+      className={`${clickable || onClick ? 'cursor-pointer hover:bg-surface-2' : ''} ${className}`}
+    >
+      {children}
+    </tr>
   );
 }
 
@@ -267,7 +301,15 @@ export function EmptyState({
   );
 }
 
-export function ErrorNotice({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
+export function ErrorNotice({
+  error,
+  title = 'Greška pri obradi zahtjeva',
+  onRetry
+}: {
+  error: unknown;
+  title?: string;
+  onRetry?: () => void;
+}) {
   const apiErr = error instanceof ApiError ? error : null;
   const message =
     apiErr?.message ?? (error instanceof Error ? error.message : 'Došlo je do greške pri učitavanju podataka.');
@@ -275,7 +317,7 @@ export function ErrorNotice({ error, onRetry }: { error: unknown; onRetry?: () =
 
   return (
     <div role="alert" className="rounded border border-bad bg-bad-wash p-4 text-sm text-bad">
-      <div className="font-semibold">Greška pri obradi zahtjeva</div>
+      <div className="font-semibold">{title}</div>
       <p className="mt-1">{message}</p>
       {correlationId && (
         <p className="mt-1 font-mono text-xs">Oznaka zahtjeva: {correlationId}</p>
@@ -298,6 +340,7 @@ export function Modal({
   title,
   description,
   size = 'md',
+  wide = false,
   onClose,
   footer,
   children
@@ -306,6 +349,7 @@ export function Modal({
   title: string;
   description?: string;
   size?: 'md' | 'lg';
+  wide?: boolean;
   onClose: () => void;
   footer?: ReactNode;
   children: ReactNode;
@@ -334,7 +378,7 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className={`flex max-h-[90vh] w-full flex-col rounded border border-rule bg-surface ${size === 'lg' ? 'max-w-3xl' : 'max-w-lg'}`}
+        className={`flex max-h-[90vh] w-full flex-col rounded border border-rule bg-surface ${size === 'lg' || wide ? 'max-w-3xl' : 'max-w-lg'}`}
       >
         <div className="flex items-start justify-between gap-3 border-b border-rule px-4 py-3">
           <div>

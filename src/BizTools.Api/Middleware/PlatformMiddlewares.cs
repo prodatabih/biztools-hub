@@ -141,21 +141,29 @@ public sealed class TenantModuleGuardMiddleware(RequestDelegate next)
         var endpoint = context.GetEndpoint();
         var requiredModules = endpoint?.Metadata.GetOrderedMetadata<RequiresModuleAttribute>();
 
-        if (requiredModules is { Count: > 0 } &&
-            context.Request.RouteValues.TryGetValue("tenantId", out var rawTenantId) &&
-            Guid.TryParse(rawTenantId?.ToString(), out var tenantId))
+        if (requiredModules is { Count: > 0 })
         {
-            foreach (var attr in requiredModules)
+            Guid tenantId = Guid.Empty;
+            var hasTenant =
+                (context.Request.RouteValues.TryGetValue("tenantId", out var rawTenantId) &&
+                 Guid.TryParse(rawTenantId?.ToString(), out tenantId)) ||
+                (context.Request.Query.TryGetValue("tenantId", out var qTenantId) &&
+                 Guid.TryParse(qTenantId.FirstOrDefault(), out tenantId));
+
+            if (hasTenant)
             {
-                var enabled = await entitlementService.IsModuleEnabledAsync(tenantId, attr.ModuleKey, context.RequestAborted);
-                if (!enabled)
+                foreach (var attr in requiredModules)
                 {
-                    await DomainExceptionMiddleware.WriteProblemAsync(
-                        context,
-                        StatusCodes.Status403Forbidden,
-                        "module.disabled",
-                        $"Modul '{attr.ModuleKey}' nije uključen za odabranu firmu.");
-                    return;
+                    var enabled = await entitlementService.IsModuleEnabledAsync(tenantId, attr.ModuleKey, context.RequestAborted);
+                    if (!enabled)
+                    {
+                        await DomainExceptionMiddleware.WriteProblemAsync(
+                            context,
+                            StatusCodes.Status403Forbidden,
+                            "module.disabled",
+                            $"Modul '{attr.ModuleKey}' nije uključen za odabranu firmu.");
+                        return;
+                    }
                 }
             }
         }

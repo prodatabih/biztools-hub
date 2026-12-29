@@ -36,6 +36,19 @@ export function formatDecimal(value: number | null | undefined, fractionDigits =
   return getDecimalFormatter(fractionDigits).format(value);
 }
 
+export const EMPTY_MARK = EMPTY_VALUE;
+export const UNMEASURABLE_MARK = NOT_APPLICABLE;
+
+export function formatMoney(value: number | null | undefined, currency = 'BAM'): string {
+  const formatted = formatDecimal(value, 2);
+  if (formatted === EMPTY_VALUE) return EMPTY_VALUE;
+  return `${formatted} ${currency}`;
+}
+
+export function formatEmpty(value: string | null | undefined): string {
+  return value && value.trim().length > 0 ? value : EMPTY_VALUE;
+}
+
 export function formatPercent(value: number | null | undefined): string {
   if (value === null || value === undefined || Number.isNaN(value)) {
     return NOT_APPLICABLE;

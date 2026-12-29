@@ -67,8 +67,15 @@ public static class CoreDbSeeder
             await SeedRegulatoryRatesAsync(db, ct);
             await SeedPublicHolidaysAsync(db, ct);
 
+            var moduleDefaultRead = sp.GetServices<IBizToolsModule>()
+                .SelectMany(m => m.DefaultReadPermissions)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
             var moduleAssignedAll = permissionRegistry.All
                 .Where(p => !CorePermissions.All.Contains(p) && p.Contains(".assigned.", StringComparison.Ordinal))
+                .Concat(moduleDefaultRead)
+                .Distinct(StringComparer.Ordinal)
                 .ToList();
             var moduleAssignedReadExport = moduleAssignedAll
                 .Where(p => p.EndsWith(".read", StringComparison.Ordinal) || p.EndsWith(".export", StringComparison.Ordinal))

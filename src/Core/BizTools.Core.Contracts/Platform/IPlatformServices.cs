@@ -14,7 +14,10 @@ public sealed record TenantHeaderDto(
     string? Address,
     string? City,
     Jurisdiction Jurisdiction,
-    string Currency);
+    string Currency,
+    EntitySizeCategory SizeCategory = EntitySizeCategory.Small,
+    bool IsVatPayer = true,
+    bool IsVip = false);
 
 /// <summary>
 /// Centralna provjera prava pristupa firmi i dohvat njenih osnovnih podataka za module.
@@ -22,7 +25,9 @@ public sealed record TenantHeaderDto(
 public interface ITenantScopeGuard
 {
     Task EnsureCanReadTenantAsync(Guid tenantId, CancellationToken ct = default);
+    Task EnsureCanReadTenantAsync(Guid tenantId, int? fiscalYear, CancellationToken ct = default);
     Task EnsureCanWriteTenantAsync(Guid tenantId, CancellationToken ct = default);
+    Task<int?> GetAllowedFiscalYearAsync(Guid tenantId, CancellationToken ct = default);
     Task<TenantHeaderDto> GetTenantHeaderAsync(Guid tenantId, CancellationToken ct = default);
 }
 
