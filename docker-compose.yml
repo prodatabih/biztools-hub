@@ -1,11 +1,21 @@
 services:
-  biztools-hub:
-    build: .
-    container_name: biztools-hub
-    restart: unless-stopped
-    networks:
-      - web_proxy
+  postgres:
+    image: postgres:16-alpine
+    container_name: biztools_postgres
+    environment:
+      POSTGRES_DB: biztools
+      POSTGRES_USER: biztools_admin
+      POSTGRES_PASSWORD: biztools_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - biztools_pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U biztools_admin -d biztools"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
-networks:
-  web_proxy:
-    external: true
+volumes:
+  biztools_pgdata:

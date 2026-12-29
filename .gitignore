@@ -1,6 +1,29 @@
+# Environment & secrets
 .env
 .env.*
 !.env.example
+
+# OS & editor files
 .DS_Store
 Thumbs.db
 *.log
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# .NET build outputs & test results
+bin/
+obj/
+TestResults/
+*.trx
+*.coverage
+*.coveragexml
+
+# Node & Vite frontend artifacts
+node_modules/
+src/BizTools.Web/dist/
+src/BizTools.Api/wwwroot/
+npm-debug.log*

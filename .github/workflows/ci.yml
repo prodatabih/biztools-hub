@@ -1,0 +1,61 @@
+name: CI — BizTools OS
+
+on:
+  push:
+    branches: [ main, dev, 'feat/**' ]
+  pull_request:
+    branches: [ main, dev ]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: biztools
+          POSTGRES_USER: biztools_admin
+          POSTGRES_PASSWORD: biztools_dev_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U biztools_admin -d biztools"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=5
+
+    steps:
+      - name: Preuzmi repozitorij
+        uses: actions/checkout@v4
+
+      - name: Podesi Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: src/BizTools.Web/package-lock.json
+
+      - name: Provjera skill-neapp pravila (bez sirovih boja i nativnog input type=date)
+        run: |
+          if grep -rnE --exclude='index.css' 'text-white|bg-white|bg-gray-|text-gray-|bg-red-|text-red-|#[0-9a-fA-F]{3,6}|type="date"' src/BizTools.Web/src; then
+            echo "Pronađene zabranjene sirove boje ili nativni date input!"
+            exit 1
+          fi
+
+      - name: Instalacija i produkcijski build frontenda (tsc + Vite)
+        working-directory: src/BizTools.Web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Podesi .NET 8 LTS SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Restore, Build i svi testovi (Architecture, MCP Paritet i Core)
+        run: |
+          dotnet restore BizTools.sln
+          dotnet build BizTools.sln --configuration Release -p:SkipFrontendBuild=true --no-restore
+          dotnet test BizTools.sln --configuration Release --no-build --verbosity normal

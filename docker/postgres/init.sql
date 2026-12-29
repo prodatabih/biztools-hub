@@ -1,0 +1,28 @@
+-- Kreiranje aplikacijske uloge koja NIJE superuser kako bi PostgreSQL RLS bio strogo primijenjen
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'biztools_app') THEN
+        CREATE ROLE biztools_app LOGIN PASSWORD 'biztools_app_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+    END IF;
+END
+$$;
+
+-- Kreiranje odvojenih shema za jezgru i inicijalne module
+CREATE SCHEMA IF NOT EXISTS core;
+CREATE SCHEMA IF NOT EXISTS bilans;
+CREATE SCHEMA IF NOT EXISTS kamate;
+
+GRANT CONNECT ON DATABASE biztools TO biztools_app;
+
+GRANT USAGE ON SCHEMA core TO biztools_app;
+GRANT USAGE ON SCHEMA bilans TO biztools_app;
+GRANT USAGE ON SCHEMA kamate TO biztools_app;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA core GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO biztools_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA core GRANT USAGE, SELECT ON SEQUENCES TO biztools_app;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA bilans GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO biztools_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA bilans GRANT USAGE, SELECT ON SEQUENCES TO biztools_app;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA kamate GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO biztools_app;
+ALTER DEFAULT PRIVILEGES IN SCHEMA kamate GRANT USAGE, SELECT ON SEQUENCES TO biztools_app;
