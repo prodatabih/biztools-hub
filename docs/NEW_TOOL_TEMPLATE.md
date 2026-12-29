@@ -1,3 +1,13 @@
+> **STATUS: ZASTARJELO / ARHIVSKI DOKUMENT.**  
+> Ovaj šablon za nezavisne mikroservise po poddomenama (`*.biztools.ba`) je **zamijenjen** novom **BizTools OS** arhitekturom (modularni monolit na jedinstvenoj domeni `https://biztools.ba/<modul>`).  
+> Za sav novi razvoj koristiti isključivo:
+> - [`00_Specifikacija_BizTools_OS.md`](./00_Specifikacija_BizTools_OS.md)
+> - [`01_Roadmap.md`](./01_Roadmap.md)
+> - [`02_Pravila_Programiranja.md`](./02_Pravila_Programiranja.md)
+> - [`SKILL.md`](./SKILL.md)
+
+---
+
 # Šablon za dodavanje novog nezavisnog alata (`*.biztools.ba`)
 
 Ovaj vodič opisuje standardnu strukturu za svaki budući samostalni mikro-servis u BizTools ekosistemu (npr. `bilans.biztools.ba`, `erp.biztools.ba`).
