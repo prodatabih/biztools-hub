@@ -298,8 +298,7 @@ export function McpAccessPage() {
 
       <Card>
         <CardHeader
-          title="Šta chat može za vas"
-          description="Popis alata izračunat istom provjerom prava koju koristi MCP server (tools/list)."
+          title="Dostupni alati za chat"
         />
         {toolsQuery.isLoading ? (
           <Spinner />
@@ -413,22 +412,19 @@ export function McpCallsPage() {
 export function HelpPage() {
   return (
     <Card>
-      <CardHeader
-        title="Pomoć i brzi vodič — BizTools OS"
-        description="Jedinstvena poslovna platforma za firme, partnere, kontni plan i povezane module."
-      />
+      <CardHeader title="Pomoć" />
       <div className="space-y-3 p-4 text-sm text-ink-soft">
         <p>
-          <strong className="text-ink">Aktivna firma:</strong> Na vrhu lijevog menija odaberite firmu nad kojom radite.
-          Svi podaci firmi su strogo izolovani na nivou PostgreSQL baze putem Row-Level Security (RLS) politika.
+          <strong className="text-ink">Aktivna firma:</strong> Na Komandnoj tabli odaberite firmu za koju radite.
+          Svi moduli automatski prikazuju podatke odabrane firme.
         </p>
         <p>
-          <strong className="text-ink">Zajednički šifarnici:</strong> Poslovni partneri i dvoslojni kontni plan vode se
-          na jednom mjestu i automatski su dostupni u svim modulima uključenim za tu firmu.
+          <strong className="text-ink">Šifarnici:</strong> Poslovni partneri i kontni plan vode se na jednom mjestu i
+          dostupni su u svim uključenim modulima firme.
         </p>
         <p>
           <strong className="text-ink">Pristup iz chata (MCP):</strong> Na ekranu „Pristup iz chata“ generišite lični
-          token i povežite Claude Desktop ili Claude Code na jedinstveni <code className="font-mono text-xs">/mcp</code> endpoint.
+          token i povežite AI klijent na <code className="font-mono text-xs">/mcp</code> adresu.
         </p>
       </div>
     </Card>

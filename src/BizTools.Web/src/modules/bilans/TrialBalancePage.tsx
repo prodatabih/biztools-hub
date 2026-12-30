@@ -8,10 +8,10 @@ import {
   fileToBase64,
   FiscalPeriodItem,
   ImportTemplateItem,
-  TenantItem,
   TrialBalanceImportSummary,
 } from './api';
 import { hasAnyPermission, P } from './api';
+import { useTenant } from '../../core/lib/tenant';
 import { formatDateTime, formatDecimal } from '../../core/lib/format';
 import {
   Badge,
@@ -37,10 +37,11 @@ import {
 
 export function TrialBalancePage({ user }: { user: CurrentUser }) {
   const qc = useQueryClient();
+  const { activeTenantId } = useTenant();
+  const tenantId = activeTenantId ?? '';
   const canWrite = hasAnyPermission(user.permissions, [P.ImportsAssignedWrite, P.ImportsAllWrite]);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [tenantId, setTenantId] = useState('');
   const [periodId, setPeriodId] = useState('');
   const [templateId, setTemplateId] = useState('');
   const [importMode, setImportMode] = useState<'Cumulative' | 'Periodic'>('Cumulative');
@@ -64,17 +65,6 @@ export function TrialBalancePage({ user }: { user: CurrentUser }) {
   const [tplColCloseP, setTplColCloseP] = useState('Zaključni saldo P');
   const [tplError, setTplError] = useState<string | null>(null);
   const [deleteTplTarget, setDeleteTplTarget] = useState<ImportTemplateItem | null>(null);
-
-  const tenantsQuery = useQuery({
-    queryKey: ['tenants-selector'],
-    queryFn: () => apiFetch<TenantItem[]>('/api/v1/tenants'),
-  });
-
-  useEffect(() => {
-    if (!tenantId && tenantsQuery.data && tenantsQuery.data.length > 0) {
-      setTenantId(tenantsQuery.data[0].id);
-    }
-  }, [tenantId, tenantsQuery.data]);
 
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
@@ -213,9 +203,6 @@ export function TrialBalancePage({ user }: { user: CurrentUser }) {
     <>
       <div>
         <h1 className="text-xl font-semibold text-ink">Bruto bilans (Zaključni list)</h1>
-        <p className="mt-0.5 text-sm text-ink-soft">
-          Uvoz bruto bilansa iz XLSX, CSV ili XML fajlova sa automatskom provjerom ravnoteže, duplikata i nelogičnih salda.
-        </p>
       </div>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
@@ -223,7 +210,6 @@ export function TrialBalancePage({ user }: { user: CurrentUser }) {
       <Card>
         <CardHeader
           title="Izbor perioda i uvoz fajla"
-          description="Podržava kumulativni i mjesečni (periodični) bruto bilans sa ERP šablonom kolona."
           actions={
             canWrite ? (
               <Button variant="secondary" onClick={() => { setTplError(null); setTplModalOpen(true); }}>
@@ -232,17 +218,7 @@ export function TrialBalancePage({ user }: { user: CurrentUser }) {
             ) : undefined
           }
         />
-        <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Field label="Firma" htmlFor="tb-tenant">
-            <Select id="tb-tenant" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
-              {tenantsQuery.data?.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.code} — {t.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-
+        <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-3">
           <Field label="Fiskalni period" htmlFor="tb-period">
             <Select id="tb-period" value={periodId} onChange={(e) => setPeriodId(e.target.value)}>
               {periodsQuery.data?.map((p) => (
@@ -387,7 +363,7 @@ export function TrialBalancePage({ user }: { user: CurrentUser }) {
         ) : !tbQuery.data || !imp || tbQuery.data.lines.length === 0 ? (
           <EmptyState
             title="Bruto bilans još nije uvezen"
-            description="Uvezite XLSX, CSV ili XML fajl iznad da biste započeli determinističku obradu izvještaja."
+            description="Uvezite XLSX, CSV ili XML fajl za obradu izvještaja."
             action={
               canWrite ? (
                 <Button variant="primary" onClick={() => fileInputRef.current?.click()}>

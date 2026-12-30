@@ -122,7 +122,6 @@ export function LoanPlannerPage() {
       <Card>
         <CardHeader
           title={`Planer kredita i EKS — ${activeTenant?.name ?? ''}`}
-          description="Upravljanje ponudama banaka, stvarni XIRR EKS, stres-test i otplatni plan."
           actions={
             <div className="flex gap-2">
               <Link to="/kamate/poredjenje">
@@ -419,7 +418,6 @@ export function StatutoryRatesPage() {
     <Card>
       <CardHeader
         title="Zakonske stope zatezne kamate (FBiH / RS / Brčko distrikt)"
-        description="Čita se direktno iz centralnog regulatornog registra platforme (core.regulatory_rates)."
       />
       {query.isLoading ? (
         <Spinner />

@@ -107,8 +107,7 @@ export function UsersAndRolesPage() {
 
       <Card>
         <CardHeader
-          title="Korisnici i dinamičke uloge (RBAC)"
-          description="Granularne permisije (oblast.opseg.radnja), dodjela firmi i pojedinačne iznimke."
+          title="Korisnici i uloge"
           actions={
             tab === 'users' && canWriteUsers ? (
               <Button variant="primary" onClick={() => setUserModal(true)}>

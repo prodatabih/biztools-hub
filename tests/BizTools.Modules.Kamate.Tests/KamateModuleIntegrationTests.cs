@@ -153,6 +153,29 @@ public sealed class KamateModuleIntegrationTests(KamatePostgresWebApplicationFac
         Assert.Equal(90, interest!.TotalOverdueDays);
         Assert.Equal(246.58m, interest.TotalAccruedInterest);
 
+        // 1b. Javni PDF izvoz kamatnog lista za slobodan unos (bez prijave)
+        var pdfResp = await client.PostAsJsonAsync("/api/v1/public/kamate/interest/export/pdf", new
+        {
+            creditorName = "Povjerilac d.o.o.",
+            debtorName = "Dužnik d.o.o.",
+            calculationDate = "2025-04-10",
+            rateType = "StatutoryFBiH",
+            method = "Proportional",
+            dayCount = "Actual365",
+            allocationOrder = "PrincipalFirst",
+            capInterestAtPrincipal = true,
+            currency = "BAM",
+            invoices = new[]
+            {
+                new { invoiceNumber = "RN-PUB-1", issueDate = "2025-01-01", dueDate = "2025-01-10", amount = 10000m }
+            }
+        });
+        Assert.Equal(HttpStatusCode.OK, pdfResp.StatusCode);
+        Assert.Equal("application/pdf", pdfResp.Content.Headers.ContentType?.MediaType);
+        var pdfBytes = await pdfResp.Content.ReadAsByteArrayAsync();
+        Assert.True(pdfBytes.Length > 1000, "PDF mora imati sadržaj.");
+        Assert.Equal("%PDF-", Encoding.ASCII.GetString(pdfBytes, 0, 5));
+
         // 2. Javni kalkulator kredita i EKS-a
         var loanResp = await client.PostAsJsonAsync("/api/v1/public/kamate/loans/simulate", new
         {

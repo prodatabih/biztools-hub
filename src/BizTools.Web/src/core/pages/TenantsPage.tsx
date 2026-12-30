@@ -172,8 +172,7 @@ export function TenantsPage() {
 
       <Card>
         <CardHeader
-          title="Firme i aktivacija modula"
-          description="Jedinstveni registar pravnih lica — svaka firma nasljeđuje zakonski kontni okvir svoje jurisdikcije."
+          title="Firme i moduli"
           actions={
             canWrite && (
               <Button variant="primary" onClick={openCreate}>
@@ -337,8 +336,8 @@ export function TenantsPage() {
           <ErrorNotice error={modulesQuery.error} onRetry={() => void modulesQuery.refetch()} />
         ) : (modulesQuery.data?.length ?? 0) === 0 ? (
           <EmptyState
-            title="Nema registrovanih poslovnih modula"
-            description="Jezgra BizTools Core je uvijek aktivna. Poslovni moduli (Kamate, Bilans…) će se pojaviti ovdje nakon registracije u Fazi 2 i 3."
+            title="Nema dostupnih modula"
+            description="Trenutno nema dodatnih modula za ovu firmu."
           />
         ) : (
           <div className="space-y-2">

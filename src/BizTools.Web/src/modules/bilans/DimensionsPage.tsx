@@ -8,9 +8,9 @@ import {
   DimensionPnlMatrix,
   FiscalPeriodItem,
   OverheadAllocationRuleItem,
-  TenantItem,
 } from './api';
 import { hasPermission, P } from './api';
+import { useTenant } from '../../core/lib/tenant';
 import { formatDecimal, formatPercent, UNMEASURABLE_MARK } from '../../core/lib/format';
 import { DrillDownModal, DrillDownTarget } from './DrillDownModal';
 import {
@@ -38,10 +38,12 @@ type DimType = 'ProfitCenter' | 'CostCenter' | 'Project';
 
 export function DimensionsPage({ user }: { user: CurrentUser }) {
   const qc = useQueryClient();
+  const { activeTenantId, activeTenant } = useTenant();
+  const tenantId = activeTenantId ?? '';
+  const selectedTenant = activeTenant;
   const canWrite = hasPermission(user.permissions, P.ControllingAssignedWrite);
 
   const [tab, setTab] = useState<Tab>('matrix');
-  const [tenantId, setTenantId] = useState('');
   const [periodId, setPeriodId] = useState('');
   const [dimType, setDimType] = useState<DimType>('ProfitCenter');
   const [applyOverhead, setApplyOverhead] = useState(true);
@@ -60,17 +62,6 @@ export function DimensionsPage({ user }: { user: CurrentUser }) {
   const [ruleSourcePrefixes, setRuleSourcePrefixes] = useState('');
   const [ruleMethod, setRuleMethod] = useState<'RevenueShare' | 'Headcount' | 'FixedPercentage'>('RevenueShare');
 
-  const tenantsQuery = useQuery({
-    queryKey: ['tenants-selector'],
-    queryFn: () => apiFetch<TenantItem[]>('/api/v1/tenants'),
-  });
-
-  useEffect(() => {
-    if (!tenantId && tenantsQuery.data && tenantsQuery.data.length > 0) {
-      setTenantId(tenantsQuery.data[0].id);
-    }
-  }, [tenantId, tenantsQuery.data]);
-
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
     enabled: Boolean(tenantId),
@@ -87,7 +78,6 @@ export function DimensionsPage({ user }: { user: CurrentUser }) {
     }
   }, [periodsQuery.data, periodId]);
 
-  const selectedTenant = tenantsQuery.data?.find((t) => t.id === tenantId);
   const currency = selectedTenant?.currency ?? 'BAM';
 
   const matrixQuery = useQuery({
@@ -182,10 +172,7 @@ export function DimensionsPage({ user }: { user: CurrentUser }) {
   return (
     <>
       <div>
-        <h1 className="text-xl font-semibold text-ink">Profitni i troškovni centri (Dimenzije &amp; Overhead)</h1>
-        <p className="mt-0.5 text-sm text-ink-soft">
-          Profitabilnost po poslovnicama, sektorima i projektima iz glavne knjige, sa opcionom alokacijom zajedničkih troškova uprave.
-        </p>
+        <h1 className="text-xl font-semibold text-ink">Profitni i troškovni centri</h1>
       </div>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
@@ -193,14 +180,7 @@ export function DimensionsPage({ user }: { user: CurrentUser }) {
       <Card>
         <CardHeader title="Parametri dimenzija" />
         <Toolbar>
-          <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="Firma" htmlFor="dim-tenant">
-              <Select id="dim-tenant" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
-                {tenantsQuery.data?.map((t) => (
-                  <option key={t.id} value={t.id}>{t.code} — {t.name}</option>
-                ))}
-              </Select>
-            </Field>
+          <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-3">
             <Field label="Fiskalni period" htmlFor="dim-period">
               <Select id="dim-period" value={periodId} onChange={(e) => setPeriodId(e.target.value)}>
                 {periodsQuery.data?.map((p) => (

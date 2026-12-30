@@ -4,6 +4,7 @@ using BizTools.Core.Contracts.Mcp;
 using BizTools.Modules.Kamate.Application.Dtos;
 using BizTools.Modules.Kamate.Application.Engine;
 using BizTools.Modules.Kamate.Application.Services;
+using BizTools.Modules.Kamate.Infrastructure.Exports;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
@@ -19,6 +20,7 @@ namespace BizTools.Modules.Kamate.Api;
 [EnableRateLimiting("public-calc")]
 public sealed class PublicKamateController(
     InterestCaseService interestService,
+    InterestStatementExporter interestExporter,
     LoanPlanService loanService,
     IRegulatoryRateService regulatoryRates) : ControllerBase
 {
@@ -28,6 +30,17 @@ public sealed class PublicKamateController(
         [FromBody] PublicInterestCalcRequest request,
         CancellationToken ct = default) =>
         Ok(await interestService.CalculatePublicAsync(request, ct));
+
+    [HttpPost("interest/export/pdf")]
+    [NoMcp("Javni binarni PDF izvoz kamatnog lista za štampu bez prijave.")]
+    public async Task<IActionResult> ExportPublicInterestPdf(
+        [FromBody] PublicInterestCalcRequest request,
+        CancellationToken ct = default)
+    {
+        var result = await interestService.CalculatePublicAsync(request, ct);
+        var bytes = interestExporter.ExportToPdf(result);
+        return File(bytes, "application/pdf", $"kamatni_list_{result.CalculationDate:yyyyMMdd}.pdf");
+    }
 
     [HttpPost("loans/simulate")]
     [NoMcp("Javni kalkulator kredita i EKS-a bez prijave — autentifikovani AI klijenti koriste alat kredit_simulacija.")]

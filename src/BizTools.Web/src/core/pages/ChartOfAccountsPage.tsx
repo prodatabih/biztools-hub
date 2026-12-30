@@ -105,7 +105,6 @@ export function ChartOfAccountsPage() {
       <Card>
         <CardHeader
           title={`Kontni plan — ${activeTenant?.name ?? ''}`}
-          description="Dvoslojni model: Sloj 1 (naslijeđeni zakonski okvir jurisdikcije) + Sloj 2 (analitička konta firme)."
           actions={
             canWrite && (
               <Button
@@ -149,12 +148,12 @@ export function ChartOfAccountsPage() {
             <select
               value={layerFilter}
               onChange={(e) => setLayerFilter(e.target.value as typeof layerFilter)}
-              aria-label="Filter sloja konta"
+              aria-label="Filter tipa konta"
               className="rounded border border-rule bg-surface px-2.5 py-1.5 text-sm text-ink"
             >
               <option value="all">Sintetička i analitička</option>
-              <option value="synthetic">Samo sintetička (Sloj 1)</option>
-              <option value="analytic">Samo analitička (Sloj 2)</option>
+              <option value="synthetic">Samo sintetička</option>
+              <option value="analytic">Samo analitička</option>
             </select>
           </div>
         </Toolbar>

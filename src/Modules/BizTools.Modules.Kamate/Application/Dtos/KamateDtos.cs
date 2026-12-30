@@ -190,7 +190,10 @@ public sealed record PublicInterestCalcRequest(
     string Currency = "BAM",
     IReadOnlyList<PublicInterestInvoiceItem>? Invoices = null,
     IReadOnlyList<PublicInterestPaymentItem>? Payments = null,
-    IReadOnlyList<PublicInterestExpenseItem>? Expenses = null);
+    IReadOnlyList<PublicInterestExpenseItem>? Expenses = null,
+    string? CreditorName = null,
+    string? DebtorName = null,
+    string? CaseTitle = null);
 
 // --- Loan Plans ---
 

@@ -9,10 +9,10 @@ import {
   FiscalPeriodItem,
   LedgerEntryItem,
   LedgerImportSummary,
-  TenantItem,
   TopPartner,
 } from './api';
 import { hasAnyPermission, P } from './api';
+import { useTenant } from '../../core/lib/tenant';
 import { formatDate, formatDecimal, formatEmpty } from '../../core/lib/format';
 import { DateInput } from '../../core/components/DateInput';
 import {
@@ -36,10 +36,11 @@ import {
 
 export function LedgerPage({ user }: { user: CurrentUser }) {
   const qc = useQueryClient();
+  const { activeTenantId } = useTenant();
+  const tenantId = activeTenantId ?? '';
   const canWrite = hasAnyPermission(user.permissions, [P.ImportsAssignedWrite, P.ImportsAllWrite]);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const [tenantId, setTenantId] = useState('');
   const [periodId, setPeriodId] = useState('');
   const [tab, setTab] = useState<'entries' | 'aging' | 'partners'>('entries');
   const [accountCode, setAccountCode] = useState('');
@@ -50,17 +51,6 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
   const [partnerSide, setPartnerSide] = useState<'Customers' | 'Suppliers'>('Customers');
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
-
-  const tenantsQuery = useQuery({
-    queryKey: ['tenants-selector'],
-    queryFn: () => apiFetch<TenantItem[]>('/api/v1/tenants'),
-  });
-
-  useEffect(() => {
-    if (!tenantId && tenantsQuery.data && tenantsQuery.data.length > 0) {
-      setTenantId(tenantsQuery.data[0].id);
-    }
-  }, [tenantId, tenantsQuery.data]);
 
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
@@ -159,9 +149,6 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
     <>
       <div>
         <h1 className="text-xl font-semibold text-ink">Glavna knjiga i analitičke kartice konta</h1>
-        <p className="mt-0.5 text-sm text-ink-soft">
-          Uvoz prometa glavne knjige ili pojedinačnih kartica konta za starosnu strukturu (aging), Top 10 partnera, direktni Cash Flow, Kontroling i opciono automatsko generisanje bruto bilansa.
-        </p>
       </div>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
@@ -182,14 +169,7 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
         />
 
         <Toolbar>
-          <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-3">
-            <Field label="Firma" htmlFor="lg-tenant">
-              <Select id="lg-tenant" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
-                {tenantsQuery.data?.map((t) => (
-                  <option key={t.id} value={t.id}>{t.code} — {t.name}</option>
-                ))}
-              </Select>
-            </Field>
+          <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="Period" htmlFor="lg-period">
               <Select id="lg-period" value={periodId} onChange={(e) => setPeriodId(e.target.value)}>
                 {periodsQuery.data?.map((p) => (

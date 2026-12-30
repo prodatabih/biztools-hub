@@ -9,10 +9,10 @@ import {
   ManagementPnlResult,
   MonthlyPnlPoint,
   PnlRuleDefinition,
-  TenantItem,
   WorkingCapitalResult,
 } from './api';
 import { hasPermission, P } from './api';
+import { useTenant } from '../../core/lib/tenant';
 import { formatDecimal, formatPercent, UNMEASURABLE_MARK } from '../../core/lib/format';
 import { DrillDownModal, DrillDownTarget } from './DrillDownModal';
 import {
@@ -57,10 +57,12 @@ const PNL_CATEGORIES = [
 
 export function ControllingPage({ user }: { user: CurrentUser }) {
   const qc = useQueryClient();
+  const { activeTenantId, activeTenant } = useTenant();
+  const tenantId = activeTenantId ?? '';
+  const selectedTenant = activeTenant;
   const canWrite = hasPermission(user.permissions, P.ControllingAssignedWrite);
 
   const [tab, setTab] = useState<Tab>('pnl');
-  const [tenantId, setTenantId] = useState('');
   const [periodId, setPeriodId] = useState('');
   const [mode, setMode] = useState<PnlMode>('Period');
   const [month, setMonth] = useState<string>('');
@@ -71,17 +73,6 @@ export function ControllingPage({ user }: { user: CurrentUser }) {
   const [draftRules, setDraftRules] = useState<PnlRuleDefinition[]>([]);
   const [newPrefix, setNewPrefix] = useState('');
   const [newCat, setNewCat] = useState('OPEX_MARKETING');
-
-  const tenantsQuery = useQuery({
-    queryKey: ['tenants-selector'],
-    queryFn: () => apiFetch<TenantItem[]>('/api/v1/tenants'),
-  });
-
-  useEffect(() => {
-    if (!tenantId && tenantsQuery.data && tenantsQuery.data.length > 0) {
-      setTenantId(tenantsQuery.data[0].id);
-    }
-  }, [tenantId, tenantsQuery.data]);
 
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
@@ -99,7 +90,6 @@ export function ControllingPage({ user }: { user: CurrentUser }) {
     }
   }, [periodsQuery.data, periodId]);
 
-  const selectedTenant = tenantsQuery.data?.find((t) => t.id === tenantId);
   const selectedPeriod = periodsQuery.data?.find((p) => p.id === periodId);
   const currency = selectedTenant?.currency ?? 'BAM';
   const fiscalYear = selectedPeriod?.year ?? new Date().getFullYear();
@@ -180,9 +170,6 @@ export function ControllingPage({ user }: { user: CurrentUser }) {
     <>
       <div>
         <h1 className="text-xl font-semibold text-ink">Upravljački P&amp;L, Cost Waterfall i Obrtni kapital (CCC)</h1>
-        <p className="mt-0.5 text-sm text-ink-soft">
-          Menadžerski bilans uspjeha (Bruto marža, EBITDA, EBIT, Neto dobit), periodične usporedbe (MoM / YoY / YTD / LTM), struktura troškova i Cash Conversion Cycle.
-        </p>
       </div>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
@@ -190,14 +177,7 @@ export function ControllingPage({ user }: { user: CurrentUser }) {
       <Card>
         <CardHeader title="Parametri kontrolinga" />
         <Toolbar>
-          <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="Firma" htmlFor="ctrl-tenant">
-              <Select id="ctrl-tenant" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
-                {tenantsQuery.data?.map((t) => (
-                  <option key={t.id} value={t.id}>{t.code} — {t.name}</option>
-                ))}
-              </Select>
-            </Field>
+          <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-3">
             <Field label="Fiskalni period" htmlFor="ctrl-period">
               <Select id="ctrl-period" value={periodId} onChange={(e) => setPeriodId(e.target.value)}>
                 {periodsQuery.data?.map((p) => (
@@ -509,7 +489,7 @@ export function ControllingPage({ user }: { user: CurrentUser }) {
           <Card>
             <CardHeader
               title={`Mjesečni trend prihoda, EBITDA i neto dobiti — ${fiscalYear}.`}
-              description="Podaci se agregiraju po datumu knjiženja iz glavne knjige (uz fallback na mjesečne bruto bilanse)."
+              description="Mjesečni pregled po datumu knjiženja."
             />
             <Table>
               <thead>

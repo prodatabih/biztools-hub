@@ -36,12 +36,12 @@ const THEME_OPTIONS: readonly { value: ThemeMode; label: string }[] = [
   { value: 'dark', label: 'Tamna' }
 ];
 
-function PublicToolShell({ title, subtitle, children }: { title: string; subtitle: string; children: ReactNode }) {
+function PublicToolShell({ title, subtitle, children }: { title: string; subtitle?: string; children: ReactNode }) {
   const { mode, setMode } = useTheme();
   const { user } = useAuth();
 
   return (
-    <div className="min-h-screen bg-ground text-ink">
+    <div className="min-h-screen bg-ground text-ink print:bg-surface">
       <header className="border-b border-rule bg-surface print:hidden">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex items-center gap-3">
@@ -82,10 +82,10 @@ function PublicToolShell({ title, subtitle, children }: { title: string; subtitl
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl space-y-4 p-4">
-        <div>
+      <main className="mx-auto max-w-5xl space-y-4 p-4 print:max-w-none print:p-0">
+        <div className="print:hidden">
           <h1 className="text-xl font-semibold text-ink">{title}</h1>
-          <p className="text-sm text-ink-soft">{subtitle}</p>
+          {subtitle && <p className="text-sm text-ink-soft">{subtitle}</p>}
         </div>
         {children}
       </main>
@@ -94,7 +94,9 @@ function PublicToolShell({ title, subtitle, children }: { title: string; subtitl
 }
 
 export function PublicInterestCalculatorPage() {
-  const [calculationDate, setCalculationDate] = useState('2026-12-29');
+  const [calculationDate, setCalculationDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [creditorName, setCreditorName] = useState('');
+  const [debtorName, setDebtorName] = useState('');
   const [rateType, setRateType] = useState<InterestRateType>('StatutoryFBiH');
   const [customRate, setCustomRate] = useState('10');
   const [method, setMethod] = useState<InterestCalculationMethod>('Proportional');
@@ -109,33 +111,36 @@ export function PublicInterestCalculatorPage() {
   const [result, setResult] = useState<InterestStatementResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const buildPayload = () => ({
+    calculationDate,
+    creditorName: creditorName.trim() || null,
+    debtorName: debtorName.trim() || null,
+    rateType,
+    customAnnualRatePct: rateType === 'ContractualFixed' ? Number(customRate) : null,
+    method,
+    dayCount,
+    allocationOrder,
+    capInterestAtPrincipal: capAtPrincipal,
+    currency: 'BAM',
+    invoices: invoices
+      .filter((i) => Number(i.amount) > 0 && i.dueDate)
+      .map((i) => ({
+        invoiceNumber: i.invoiceNumber || 'RN',
+        issueDate: i.issueDate || i.dueDate,
+        dueDate: i.dueDate,
+        amount: Number(i.amount)
+      })),
+    payments: payments
+      .filter((p) => Number(p.amount) > 0 && p.paymentDate)
+      .map((p) => ({
+        referenceNumber: p.referenceNumber || 'UPL',
+        paymentDate: p.paymentDate,
+        amount: Number(p.amount)
+      }))
+  });
+
   const calcMutation = useMutation({
-    mutationFn: () =>
-      kamateApi.publicCalculateInterest({
-        calculationDate,
-        rateType,
-        customAnnualRatePct: rateType === 'ContractualFixed' ? Number(customRate) : null,
-        method,
-        dayCount,
-        allocationOrder,
-        capInterestAtPrincipal: capAtPrincipal,
-        currency: 'BAM',
-        invoices: invoices
-          .filter((i) => Number(i.amount) > 0 && i.dueDate)
-          .map((i) => ({
-            invoiceNumber: i.invoiceNumber || 'RN',
-            issueDate: i.issueDate || i.dueDate,
-            dueDate: i.dueDate,
-            amount: Number(i.amount)
-          })),
-        payments: payments
-          .filter((p) => Number(p.amount) > 0 && p.paymentDate)
-          .map((p) => ({
-            referenceNumber: p.referenceNumber || 'UPL',
-            paymentDate: p.paymentDate,
-            amount: Number(p.amount)
-          }))
-      }),
+    mutationFn: () => kamateApi.publicCalculateInterest(buildPayload()),
     onSuccess: (res) => {
       setResult(res);
       setErrorMsg(null);
@@ -143,25 +148,37 @@ export function PublicInterestCalculatorPage() {
     onError: (err) => setErrorMsg(err instanceof Error ? err.message : 'Obračun nije uspio.')
   });
 
-  return (
-    <PublicToolShell
-      title="Brzi kalkulator zatezne kamate (FBiH / RS / Brčko distrikt)"
-      subtitle="Deterministički obračun bez prijave po aktuelnim zakonskim stopama BiH."
-    >
-      <Notice tone="accent">
-        Za čuvanje predmeta, centralni šifarnik partnera, masovni Excel/CSV uvoz, PDF/XLSX izvoz i povlačenje stavki iz Analize bilansa —{' '}
-        <Link to="/prijava" className="font-semibold underline">
-          prijavite se u BizTools OS radni prostor
-        </Link>.
-      </Notice>
+  const pdfMutation = useMutation({
+    mutationFn: () => kamateApi.publicExportInterestPdf(buildPayload()),
+    onSuccess: (blob) => {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `kamatni_list_${calculationDate.replaceAll('-', '')}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setErrorMsg(null);
+    },
+    onError: (err) => setErrorMsg(err instanceof Error ? err.message : 'Izvoz PDF kamatnog lista nije uspio.')
+  });
 
+  return (
+    <PublicToolShell title="Kalkulator zatezne kamate (FBiH / RS / Brčko distrikt)">
       {errorMsg && <Notice tone="bad">{errorMsg}</Notice>}
 
-      <Card>
+      <Card className="print:hidden">
         <CardHeader title="Parametri obračuna" />
         <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-3">
           <Field label="Datum obračuna" required>
             <DateInput value={calculationDate} onChange={setCalculationDate} />
+          </Field>
+          <Field label="Povjerilac (opciono, za štampu)">
+            <Input value={creditorName} onChange={(e) => setCreditorName(e.target.value)} placeholder="Naziv povjerioca" />
+          </Field>
+          <Field label="Dužnik (opciono, za štampu)">
+            <Input value={debtorName} onChange={(e) => setDebtorName(e.target.value)} placeholder="Naziv dužnika" />
           </Field>
           <Field label="Režim kamatne stope">
             <Select value={rateType} onChange={(e) => setRateType(e.target.value as InterestRateType)}>
@@ -205,7 +222,7 @@ export function PublicInterestCalculatorPage() {
         </div>
       </Card>
 
-      <Card>
+      <Card className="print:hidden">
         <CardHeader
           title="Računi i uplate"
           actions={
@@ -293,8 +310,21 @@ export function PublicInterestCalculatorPage() {
       </Card>
 
       {result && (
-        <Card>
-          <CardHeader title="Rezultat obračuna" description={`Na dan ${formatDate(result.calculationDate)}`} />
+        <Card className="print:border-0 print:shadow-none">
+          <CardHeader
+            title="Kamatni list — Obračun zatezne kamate"
+            description={`Na dan ${formatDate(result.calculationDate)}${result.creditorName && result.creditorName !== 'Povjerilac' ? ` · Povjerilac: ${result.creditorName}` : ''}${result.partnerName && result.partnerName !== 'Dužnik' ? ` · Dužnik: ${result.partnerName}` : ''}`}
+            actions={
+              <div className="flex flex-wrap items-center gap-2 print:hidden">
+                <Button variant="secondary" disabled={pdfMutation.isPending} onClick={() => pdfMutation.mutate()}>
+                  {pdfMutation.isPending ? 'Generišem PDF…' : 'Preuzmi PDF'}
+                </Button>
+                <Button variant="primary" onClick={() => window.print()}>
+                  Štampaj
+                </Button>
+              </div>
+            }
+          />
           <div className="grid grid-cols-2 gap-3 border-b border-rule p-4 sm:grid-cols-4">
             <div>
               <div className="text-xs text-ink-soft">Preostala glavnica</div>
@@ -383,10 +413,7 @@ export function PublicLoanCalculatorPage() {
   });
 
   return (
-    <PublicToolShell
-      title="Brzi kalkulator kredita i stvarnog EKS-a"
-      subtitle="Provjerite tačnu ratu, stvarnu efektivnu kamatnu stopu (XIRR po FBA/ABRS) i stres-test bez prijave."
-    >
+    <PublicToolShell title="Kalkulator kredita i efektivne kamatne stope (EKS)">
       {errorMsg && <Notice tone="bad">{errorMsg}</Notice>}
 
       <Card>

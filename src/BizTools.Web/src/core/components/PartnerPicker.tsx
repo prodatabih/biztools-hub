@@ -171,7 +171,7 @@ function QuickPartnerModal({
     <Modal
       open={open}
       title="Brzi unos poslovnog partnera"
-      description="Partner se dodaje u centralni šifarnik firme i odmah je dostupan u svim modulima."
+      description="Novi partner se dodaje za aktivnu firmu."
       onClose={onClose}
       footer={
         <>

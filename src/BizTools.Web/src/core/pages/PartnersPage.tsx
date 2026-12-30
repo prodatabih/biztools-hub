@@ -211,7 +211,6 @@ export function PartnersPage() {
       <Card>
         <CardHeader
           title={`Poslovni partneri — ${activeTenant?.name ?? ''}`}
-          description="Centralni šifarnik kupaca, dobavljača, banaka i institucija zajednički za sve module."
           actions={
             canWrite && (
               <Button variant="primary" onClick={openCreate}>
@@ -254,7 +253,7 @@ export function PartnersPage() {
         ) : (listQuery.data?.length ?? 0) === 0 ? (
           <EmptyState
             title="Nema pronađenih partnera"
-            description="Dodajte prvog poslovnog partnera — isti šifarnik koriste svi moduli bez dupliranja."
+            description="Dodajte poslovnog partnera."
             action={
               canWrite ? (
                 <Button variant="primary" onClick={openCreate}>

@@ -8,10 +8,10 @@ import {
   FiscalPeriodItem,
   ReportSchemaDetail,
   ReportSchemaSummary,
-  TenantItem,
   UnmappedAccountItem,
 } from './api';
 import { hasPermission, P } from './api';
+import { useTenant } from '../../core/lib/tenant';
 import { formatDecimal } from '../../core/lib/format';
 import {
   Badge,
@@ -36,10 +36,12 @@ import {
 
 export function MappingsPage({ user }: { user: CurrentUser }) {
   const qc = useQueryClient();
+  const { activeTenantId, activeTenant } = useTenant();
+  const tenantId = activeTenantId ?? '';
+  const selectedTenant = activeTenant;
   const canWrite = hasPermission(user.permissions, P.MappingsAssignedWrite);
   const canApprove = hasPermission(user.permissions, P.MappingsAssignedApprove);
 
-  const [tenantId, setTenantId] = useState('');
   const [periodId, setPeriodId] = useState('');
   const [schemaId, setSchemaId] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
@@ -48,19 +50,6 @@ export function MappingsPage({ user }: { user: CurrentUser }) {
   const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AccountMappingItem | null>(null);
-
-  const tenantsQuery = useQuery({
-    queryKey: ['tenants-selector'],
-    queryFn: () => apiFetch<TenantItem[]>('/api/v1/tenants'),
-  });
-
-  useEffect(() => {
-    if (!tenantId && tenantsQuery.data && tenantsQuery.data.length > 0) {
-      setTenantId(tenantsQuery.data[0].id);
-    }
-  }, [tenantId, tenantsQuery.data]);
-
-  const selectedTenant = tenantsQuery.data?.find((t) => t.id === tenantId);
 
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
@@ -190,9 +179,6 @@ export function MappingsPage({ user }: { user: CurrentUser }) {
     <>
       <div>
         <h1 className="text-xl font-semibold text-ink">Mapiranje konta na AOP šeme</h1>
-        <p className="mt-0.5 text-sm text-ink-soft">
-          Deterministička pravila za FBiH (FIA) i RS (APIF). Klijentsko pravilo ima prednost nad sistemskim pravilom entiteta.
-        </p>
       </div>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
@@ -202,7 +188,7 @@ export function MappingsPage({ user }: { user: CurrentUser }) {
         <Card>
           <CardHeader
             title={`Nemapirana konta sa saldom ≠ 0 (${unmappedQuery.data.length})`}
-            description="Finalizacija godišnjeg izvještaja je blokirana dok sva konta sa saldom ne dobiju odobrenu AOP poziciju."
+            description="Finalizacija godišnjeg izvještaja zahtijeva da sva konta sa saldom imaju dodijeljenu AOP poziciju."
             actions={
               canWrite ? (
                 <Button variant="secondary" disabled={suggestMutation.isPending} onClick={() => suggestMutation.mutate()}>
@@ -248,7 +234,7 @@ export function MappingsPage({ user }: { user: CurrentUser }) {
           actions={
             canWrite && tenantId && schemaId ? (
               <Button variant="primary" onClick={() => openModal('')}>
-                Dodaj klijentsko pravilo
+                Dodaj pravilo
               </Button>
             ) : undefined
           }
@@ -256,17 +242,6 @@ export function MappingsPage({ user }: { user: CurrentUser }) {
 
         <Toolbar>
           <div className="flex flex-wrap items-end gap-3">
-            <div className="w-64">
-              <Field label="Firma" htmlFor="map-tenant">
-                <Select id="map-tenant" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
-                  {tenantsQuery.data?.map((t) => (
-                    <option key={t.id} value={t.id}>
-                      {t.code} — {t.name}
-                    </option>
-                  ))}
-                </Select>
-              </Field>
-            </div>
             <div className="w-52">
               <Field label="Period (provjera nemapiranih)" htmlFor="map-period">
                 <Select id="map-period" value={periodId} onChange={(e) => setPeriodId(e.target.value)}>

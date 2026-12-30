@@ -252,7 +252,6 @@ export function InterestCasesPage() {
       <Card>
         <CardHeader
           title={`Kamatni listovi — ${activeTenant?.name ?? ''}`}
-          description="Deterministički obračun zatezne i ugovorne kamate povezan sa centralnim šifarnikom partnera i zakonskih stopa."
           actions={
             canWrite && (
               <Button variant="primary" onClick={() => setCreateModal(true)}>
@@ -457,7 +456,6 @@ export function InterestCasesPage() {
         open={createModal}
         size="lg"
         title="Novi kamatni list"
-        description="Odaberite dužnika iz centralnog šifarnika partnera (ili ga brzo dodajte)."
         onClose={() => setCreateModal(false)}
         footer={
           <>
@@ -478,7 +476,7 @@ export function InterestCasesPage() {
           <Field label="Naziv predmeta" required className="sm:col-span-2">
             <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="npr. Naplata po ugovoru br. 12" />
           </Field>
-          <Field label="Poslovni partner (centralni šifarnik)" className="sm:col-span-2">
+          <Field label="Poslovni partner" className="sm:col-span-2">
             <PartnerPicker
               tenantId={activeTenantId}
               value={partnerId}

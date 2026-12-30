@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, apiFetch, BulkCreatePeriodsResult, CurrentUser, FiscalPeriodItem, TenantItem } from './api';
+import { ApiError, apiFetch, BulkCreatePeriodsResult, CurrentUser, FiscalPeriodItem } from './api';
 import { hasPermission, P } from './api';
+import { useTenant } from '../../core/lib/tenant';
 import { formatDateTime } from '../../core/lib/format';
 import {
   Badge,
@@ -22,7 +23,6 @@ import {
   Table,
   Td,
   Th,
-  Toolbar,
   Tr,
 } from '../../core/components/ui';
 
@@ -80,10 +80,11 @@ function buildPreviewLabels(
 
 export function PeriodsPage({ user }: { user: CurrentUser }) {
   const qc = useQueryClient();
+  const { activeTenantId, activeTenant } = useTenant();
+  const tenantId = activeTenantId ?? '';
   const canLock = hasPermission(user.permissions, P.PeriodsAssignedLock);
   const canUnlock = hasPermission(user.permissions, P.PeriodsAllUnlock);
 
-  const [tenantId, setTenantId] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [frequency, setFrequency] = useState<PeriodFrequency>('Monthly');
   const [startYear, setStartYear] = useState(new Date().getFullYear());
@@ -94,17 +95,6 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [lockTarget, setLockTarget] = useState<FiscalPeriodItem | null>(null);
   const [unlockTarget, setUnlockTarget] = useState<FiscalPeriodItem | null>(null);
-
-  const tenantsQuery = useQuery({
-    queryKey: ['tenants-selector'],
-    queryFn: () => apiFetch<TenantItem[]>('/api/v1/tenants'),
-  });
-
-  useEffect(() => {
-    if (!tenantId && tenantsQuery.data && tenantsQuery.data.length > 0) {
-      setTenantId(tenantsQuery.data[0].id);
-    }
-  }, [tenantId, tenantsQuery.data]);
 
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
@@ -198,17 +188,13 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
     <>
       <div>
         <h1 className="text-xl font-semibold text-ink">Fiskalni periodi</h1>
-        <p className="mt-0.5 text-sm text-ink-soft">
-          Otvaranje (godišnjih, kvartalnih ili svih 12 mjesečnih perioda odjednom), zaključavanje i kontrolisano otključavanje po firmi.
-        </p>
       </div>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
 
       <Card>
         <CardHeader
-          title="Periodi klijenta"
-          description="Zaključan period blokira nove uvoze bruto bilansa; otključavanje zahtijeva obrazloženje za revizijski log."
+          title={`Fiskalni periodi${activeTenant ? ` — ${activeTenant.name}` : ''}`}
           actions={
             canLock && tenantId ? (
               <Button
@@ -224,26 +210,8 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
           }
         />
 
-        <Toolbar>
-          <div className="w-80">
-            <Field label="Firma" htmlFor="periods-tenant">
-              <Select id="periods-tenant" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
-                {tenantsQuery.data?.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.code} — {t.name} ({t.jurisdiction})
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          </div>
-        </Toolbar>
-
-        {tenantsQuery.isLoading || periodsQuery.isLoading ? (
+        {periodsQuery.isLoading ? (
           <Spinner />
-        ) : tenantsQuery.isError ? (
-          <div className="p-4">
-            <ErrorNotice error={tenantsQuery.error} onRetry={() => tenantsQuery.refetch()} />
-          </div>
         ) : periodsQuery.isError ? (
           <div className="p-4">
             <ErrorNotice error={periodsQuery.error} onRetry={() => periodsQuery.refetch()} />
@@ -251,7 +219,7 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
         ) : !periodsQuery.data || periodsQuery.data.length === 0 ? (
           <EmptyState
             title="Nema otvorenih perioda"
-            description="Otvorite godišnji, kvartalne ili svih 12 mjesečnih fiskalnih perioda za odabranu firmu jednim klikom."
+            description="Otvorite fiskalne periode za odabranu firmu."
             action={
               canLock && tenantId ? (
                 <Button variant="primary" onClick={() => setModalOpen(true)}>

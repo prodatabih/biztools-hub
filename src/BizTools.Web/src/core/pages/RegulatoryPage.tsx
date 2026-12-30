@@ -107,8 +107,7 @@ export function RegulatoryPage() {
 
       <Card>
         <CardHeader
-          title="Globalni regulatorni registri BiH"
-          description="Sistemski šifarnici zajednički za cijelu platformu (FBiH, RS i Brčko distrikt)."
+          title="Regulatorni registar BiH"
           actions={
             canWrite && (
               tab === 'rates' ? (
@@ -128,7 +127,7 @@ export function RegulatoryPage() {
           {[
             { id: 'rates', label: 'Zakonske stope' },
             { id: 'holidays', label: 'Kalendar praznika BiH' },
-            { id: 'coa', label: 'Zakonski kontni okvir (Sloj 1)' }
+            { id: 'coa', label: 'Zakonski kontni okvir' }
           ].map((t) => (
             <button
               key={t.id}

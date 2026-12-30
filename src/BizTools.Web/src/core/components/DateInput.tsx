@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -22,6 +22,7 @@ const MONTHS = [
   'Januar', 'Februar', 'Mart', 'April', 'Maj', 'Juni',
   'Juli', 'August', 'Septembar', 'Oktobar', 'Novembar', 'Decembar'
 ];
+const YEARS = Array.from({ length: 61 }, (_, i) => 1995 + i);
 
 function parseUserDate(raw: string): Date | null {
   const s = raw.trim();
@@ -95,7 +96,7 @@ export function DateInput({
   const [open, setOpen] = useState(false);
   const [viewMonth, setViewMonth] = useState<Date>(() => parsedValue ?? new Date());
   const [focusedDate, setFocusedDate] = useState<Date>(() => parsedValue ?? new Date());
-  const [popupPos, setPopupPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const [popupPos, setPopupPos] = useState<{ top: number; left: number; ready: boolean }>({ top: 0, left: 0, ready: false });
 
   const containerRef = useRef<HTMLDivElement>(null);
   const popupRef = useRef<HTMLDivElement>(null);
@@ -124,16 +125,40 @@ export function DateInput({
     return map;
   }, [holidaysQuery.data]);
 
+  const updatePosition = () => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const popupRect = popupRef.current?.getBoundingClientRect();
+    const popupHeight = popupRect?.height || 336;
+    const popupWidth = popupRect?.width || 288;
+    const margin = 8;
+
+    const spaceBelow = window.innerHeight - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+
+    let top: number;
+    if (spaceBelow >= popupHeight + 4) {
+      top = rect.bottom + 4;
+    } else if (spaceAbove >= popupHeight + 4 || spaceAbove > spaceBelow) {
+      top = Math.max(margin, rect.top - popupHeight - 4);
+    } else {
+      top = Math.max(margin, window.innerHeight - popupHeight - margin);
+    }
+
+    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - popupWidth - margin));
+    setPopupPos({ top, left, ready: true });
+  };
+
+  useLayoutEffect(() => {
+    if (!open) {
+      setPopupPos((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+      return;
+    }
+    updatePosition();
+  }, [open, viewMonth]);
+
   useEffect(() => {
     if (!open) return;
-    const updatePosition = () => {
-      const rect = containerRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      const left = Math.min(rect.left, Math.max(8, window.innerWidth - 296));
-      const top = rect.bottom + 4;
-      setPopupPos({ top, left });
-    };
-    updatePosition();
 
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
@@ -249,10 +274,15 @@ export function DateInput({
             ref={popupRef}
             tabIndex={-1}
             onKeyDown={handleCalendarKeyDown}
-            style={{ position: 'fixed', top: popupPos.top, left: popupPos.left }}
+            style={{
+              position: 'fixed',
+              top: popupPos.top,
+              left: popupPos.left,
+              visibility: popupPos.ready ? 'visible' : 'hidden'
+            }}
             className="z-50 w-72 rounded border border-rule-strong bg-surface p-3 shadow-md"
           >
-            <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="mb-2 flex items-center justify-between gap-1">
               <button
                 type="button"
                 onClick={() => setViewMonth((m) => subMonths(m, 1))}
@@ -261,8 +291,31 @@ export function DateInput({
               >
                 ‹
               </button>
-              <div className="text-sm font-semibold text-ink">
-                {MONTHS[viewMonth.getMonth()]} {viewMonth.getFullYear()}
+              <div className="flex items-center gap-1">
+                <select
+                  aria-label="Mjesec"
+                  value={viewMonth.getMonth()}
+                  onChange={(e) => setViewMonth(new Date(viewMonth.getFullYear(), Number(e.target.value), 1))}
+                  className="rounded border border-rule bg-surface px-1.5 py-0.5 text-xs font-semibold text-ink"
+                >
+                  {MONTHS.map((mName, idx) => (
+                    <option key={mName} value={idx}>
+                      {mName}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Godina"
+                  value={viewMonth.getFullYear()}
+                  onChange={(e) => setViewMonth(new Date(Number(e.target.value), viewMonth.getMonth(), 1))}
+                  className="rounded border border-rule bg-surface px-1.5 py-0.5 text-xs font-semibold text-ink tabular"
+                >
+                  {YEARS.map((y) => (
+                    <option key={y} value={y}>
+                      {y}
+                    </option>
+                  ))}
+                </select>
               </div>
               <button
                 type="button"

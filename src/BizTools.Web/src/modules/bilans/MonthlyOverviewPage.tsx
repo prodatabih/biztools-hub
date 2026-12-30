@@ -12,9 +12,9 @@ import {
   KpiMetric,
   KpiThresholdItem,
   MonthlyOverview,
-  TenantItem,
 } from './api';
 import { hasPermission, P } from './api';
+import { useTenant } from '../../core/lib/tenant';
 import { formatDecimal, formatPercent, UNMEASURABLE_MARK } from '../../core/lib/format';
 import { DrillDownModal, DrillDownTarget } from './DrillDownModal';
 import {
@@ -133,7 +133,8 @@ export function MonthlyOverviewPage({ user }: { user: CurrentUser }) {
   const canReadCtrl = hasPermission(user.permissions, P.ControllingAssignedRead);
   const canWriteCtrl = hasPermission(user.permissions, P.ControllingAssignedWrite);
 
-  const [tenantId, setTenantId] = useState('');
+  const { activeTenantId, tenants, isLoading: tenantsLoading } = useTenant();
+  const tenantId = activeTenantId ?? '';
   const [periodId, setPeriodId] = useState('');
   const [comparePeriodId, setComparePeriodId] = useState('');
   const [drillTarget, setDrillTarget] = useState<DrillDownTarget | null>(null);
@@ -143,18 +144,6 @@ export function MonthlyOverviewPage({ user }: { user: CurrentUser }) {
   const [reviewStatus, setReviewStatus] = useState<'Reviewed' | 'Dismissed' | 'Open'>('Reviewed');
   const [reviewComment, setReviewComment] = useState('');
   const [actionNotice, setActionNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
-
-  const tenantsQuery = useQuery({
-    queryKey: ['tenants-selector'],
-    queryFn: () => apiFetch<TenantItem[]>('/api/v1/tenants'),
-  });
-
-  useEffect(() => {
-    if (!tenantId && tenantsQuery.data && tenantsQuery.data.length > 0) {
-      const vip = tenantsQuery.data.find((t) => t.isVip) ?? tenantsQuery.data[0];
-      setTenantId(vip.id);
-    }
-  }, [tenantId, tenantsQuery.data]);
 
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
@@ -248,7 +237,7 @@ export function MonthlyOverviewPage({ user }: { user: CurrentUser }) {
       setReviewTarget(null);
       setReviewComment('');
       qc.invalidateQueries({ queryKey: ['rolling-anomalies', tenantId, periodId] });
-      setActionNotice({ tone: 'good', text: '✓ Status pregleda anomalije je sačuvan u revizijskom tragu.' });
+      setActionNotice({ tone: 'good', text: '✓ Status pregleda anomalije je sačuvan.' });
     },
     onError: (err) => setActionNotice({ tone: 'bad', text: err instanceof ApiError ? err.message : 'Čuvanje pregleda nije uspjelo.' }),
   });
@@ -259,28 +248,23 @@ export function MonthlyOverviewPage({ user }: { user: CurrentUser }) {
   const exportQs = new URLSearchParams({ tenantId, fiscalPeriodId: periodId });
   if (comparePeriodId && comparePeriodId !== periodId) exportQs.set('compareFiscalPeriodId', comparePeriodId);
 
-  const hasTenants = (tenantsQuery.data?.length ?? 0) > 0;
+  const hasTenants = tenants.length > 0;
 
   return (
     <>
       <div>
-        <h1 className="text-xl font-semibold text-ink">Executive Summary &amp; Mjesečni pregled (Board Pack)</h1>
-        <p className="mt-0.5 text-sm text-ink-soft">
-          Naslovna tabla za upravni odbor: KPI semafori (likvidnost, zaduženost, profitabilnost), rolling anomalije sa revizijskim tragom i Board Pack izvoz.
-        </p>
+        <h1 className="text-xl font-semibold text-ink">Mjesečni pregled</h1>
       </div>
 
       {actionNotice && <Notice tone={actionNotice.tone}>{actionNotice.text}</Notice>}
 
-      {tenantsQuery.isLoading ? (
-        <Card><Spinner label="Učitavanje firmi…" /></Card>
-      ) : tenantsQuery.isError ? (
-        <ErrorNotice error={tenantsQuery.error} onRetry={() => tenantsQuery.refetch()} />
+      {tenantsLoading ? (
+        <Card><Spinner label="Učitavanje…" /></Card>
       ) : !hasTenants ? (
         <Card>
           <EmptyState
             title="Još nema unesenih firmi"
-            description="Da biste koristili mjesečni pregled i finansijske izvještaje, prvo dodajte firmu (klijenta) u registru firmi."
+            description="Dodajte firmu u registru firmi."
             action={
               canCreateTenant ? (
                 <Button variant="primary" onClick={() => navigate('/firme')}>
@@ -321,16 +305,7 @@ export function MonthlyOverviewPage({ user }: { user: CurrentUser }) {
               }
             />
             <Toolbar>
-              <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-3">
-                <Field label="Firma" htmlFor="vip-tenant">
-                  <Select id="vip-tenant" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
-                    {tenantsQuery.data?.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.code} — {t.name} {t.isVip ? '(VIP)' : ''}
-                      </option>
-                    ))}
-                  </Select>
-                </Field>
+              <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
                 <Field label="Tekući period" htmlFor="vip-period">
                   <Select id="vip-period" value={periodId} onChange={(e) => setPeriodId(e.target.value)}>
                     {periodsQuery.data?.map((p) => (
@@ -358,7 +333,7 @@ export function MonthlyOverviewPage({ user }: { user: CurrentUser }) {
                 title="Izaberite ili otvorite fiskalni period"
                 description="Otvorite fiskalni period i uvezite bruto bilans da biste dobili menadžerski pregled."
                 action={
-                  <Button variant="secondary" onClick={() => navigate('/periodi')}>
+                  <Button variant="secondary" onClick={() => navigate('/bilans/periodi')}>
                     Otvori Periode
                   </Button>
                 }
@@ -374,8 +349,8 @@ export function MonthlyOverviewPage({ user }: { user: CurrentUser }) {
               {execKpi && (
                 <Card>
                   <CardHeader
-                    title="Executive KPI Dashboard (semafori za upravni odbor)"
-                    description={`Likvidnost, zaduženost i profitabilnost za ${execKpi.periodLabel} · Neto dug: ${formatDecimal(execKpi.netDebt)} ${execKpi.currency}`}
+                    title="KPI pokazatelji"
+                    description={`Period ${execKpi.periodLabel} · Neto dug: ${formatDecimal(execKpi.netDebt)} ${execKpi.currency}`}
                     actions={
                       canWriteCtrl ? (
                         <Button variant="secondary" onClick={() => setThresholdsOpen(true)}>
@@ -402,11 +377,11 @@ export function MonthlyOverviewPage({ user }: { user: CurrentUser }) {
                 </Card>
               )}
 
-              {/* AI Izvršni sažetak */}
+              {/* Izvršni sažetak */}
               <Card>
                 <CardHeader
-                  title="Izvršni sažetak za menadžment"
-                  description={`Svi brojevi potiču iz determinističkog obračuna za period ${data.periodLabel}.`}
+                  title="Izvršni sažetak"
+                  description={`Period ${data.periodLabel}`}
                   actions={data.isVip ? <Badge tone="accent">VIP paket</Badge> : undefined}
                 />
                 <ul className="list-disc space-y-1.5 py-3 pl-8 pr-4 text-sm text-ink">

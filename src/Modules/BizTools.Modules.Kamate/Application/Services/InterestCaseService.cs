@@ -53,12 +53,12 @@ public sealed class InterestCaseService(
 
         var input = new InterestStatementInput(
             CaseId: null,
-            CaseNumber: "BRZI-OBRACUN",
-            Title: "Brzi kalkulator zatezne kamate",
-            CreditorName: "Povjerilac",
+            CaseNumber: "KAMATNI-LIST",
+            Title: string.IsNullOrWhiteSpace(request.CaseTitle) ? "Obračun zatezne kamate" : request.CaseTitle.Trim(),
+            CreditorName: string.IsNullOrWhiteSpace(request.CreditorName) ? "Povjerilac" : request.CreditorName.Trim(),
             CreditorJib: "—",
             CreditorAddress: null,
-            PartnerName: "Dužnik",
+            PartnerName: string.IsNullOrWhiteSpace(request.DebtorName) ? "Dužnik" : request.DebtorName.Trim(),
             PartnerJib: null,
             PartnerAddress: null,
             Currency: string.IsNullOrWhiteSpace(request.Currency) ? "BAM" : request.Currency.Trim().ToUpperInvariant(),

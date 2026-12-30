@@ -309,6 +309,24 @@ export const kamateApi = {
   // Public stateless calculators
   publicCalculateInterest: (body: Record<string, unknown>) =>
     apiRequest<InterestStatementResult>('/api/v1/public/kamate/interest/calculate', { method: 'POST', body: JSON.stringify(body) }, { suppressAuthRedirect: true }),
+  publicExportInterestPdf: async (body: Record<string, unknown>): Promise<Blob> => {
+    const resp = await fetch('/api/v1/public/kamate/interest/export/pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    if (!resp.ok) {
+      let msg = 'Izvoz PDF kamatnog lista nije uspio.';
+      try {
+        const err = await resp.json();
+        if (err?.detail) msg = err.detail;
+      } catch {
+        // zadrži podrazumijevanu poruku
+      }
+      throw new Error(msg);
+    }
+    return resp.blob();
+  },
   publicSimulateLoan: (body: Record<string, unknown>) =>
     apiRequest<LoanCalculationResult>('/api/v1/public/kamate/loans/simulate', { method: 'POST', body: JSON.stringify(body) }, { suppressAuthRedirect: true }),
   publicReverseSolveLoan: (body: Record<string, unknown>) =>

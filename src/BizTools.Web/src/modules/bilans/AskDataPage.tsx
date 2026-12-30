@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AnalyticalQueryDsl,
@@ -8,10 +8,10 @@ import {
   CurrentUser,
   FiscalPeriodItem,
   SavedAnalysisItem,
-  TenantItem,
 } from './api';
 import { formatDate, formatDateTime, formatEmpty, formatMoney } from '../../core/lib/format';
 import { hasPermission, P } from './api';
+import { useTenant } from '../../core/lib/tenant';
 import { DateInput } from '../../core/components/DateInput';
 import {
   Badge,
@@ -38,9 +38,10 @@ import {
 
 export function AskDataPage({ user }: { user: CurrentUser }) {
   const queryClient = useQueryClient();
+  const { activeTenantId, tenants, isLoading: tenantsLoading } = useTenant();
+  const selectedTenantId = activeTenantId ?? '';
   const canSave = hasPermission(user.permissions, P.AnalyticsAssignedSave);
 
-  const [selectedTenantId, setSelectedTenantId] = useState<string>('');
   const [selectedPeriodId, setSelectedPeriodId] = useState<string>('');
   const [question, setQuestion] = useState('');
   const [showDslFilters, setShowDslFilters] = useState(false);
@@ -72,19 +73,6 @@ export function AskDataPage({ user }: { user: CurrentUser }) {
 
   // Brisanje šablona
   const [deleteTarget, setDeleteTarget] = useState<SavedAnalysisItem | null>(null);
-
-  const tenantsQuery = useQuery<TenantItem[]>({
-    queryKey: ['tenants'],
-    queryFn: () => apiFetch<TenantItem[]>('/api/v1/tenants'),
-  });
-
-  const tenants = tenantsQuery.data ?? [];
-
-  useEffect(() => {
-    if (!selectedTenantId && tenants.length > 0) {
-      setSelectedTenantId(tenants[0].id);
-    }
-  }, [tenants, selectedTenantId]);
 
   const periodsQuery = useQuery<FiscalPeriodItem[]>({
     queryKey: ['periods', selectedTenantId],
@@ -212,24 +200,20 @@ export function AskDataPage({ user }: { user: CurrentUser }) {
 
   const isRunning = askMutation.isPending || structuredMutation.isPending || runSavedMutation.isPending;
 
-  if (tenantsQuery.isLoading) {
+  if (tenantsLoading) {
     return (
       <Card>
-        <Spinner label="Učitavanje firmi…" />
+        <Spinner label="Učitavanje…" />
       </Card>
     );
   }
 
-  if (tenantsQuery.isError) {
-    return <ErrorNotice error={tenantsQuery.error} onRetry={() => tenantsQuery.refetch()} />;
-  }
-
-  if (tenants.length === 0) {
+  if (tenants.length === 0 || !selectedTenantId) {
     return (
       <Card>
         <EmptyState
-          title="Nema registrovanih firmi"
-          description="Prvo dodajte firmu, fiskalni period i uvezite bruto bilans ili analitičke kartice konta kako biste mogli postavljati ad-hoc upite."
+          title="Nije odabrana firma"
+          description="Odaberite firmu na glavnom ekranu."
         />
       </Card>
     );
@@ -250,39 +234,21 @@ export function AskDataPage({ user }: { user: CurrentUser }) {
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Kontrole firme, perioda i upita na prirodnom jeziku */}
       <Card>
         <CardHeader
           title="Pitaj podatke"
-          description="Postavite pitanje na bosanskom jeziku ili podesite strukturisani filter. Svi obračuni su 100 % deterministički nad podacima odabrane firme."
           actions={
             <Button
               variant="secondary"
               onClick={() => setShowDslFilters((v) => !v)}
             >
-              {showDslFilters ? 'Sakrij strukturisani filter' : 'Strukturisani filter'}
+              {showDslFilters ? 'Sakrij filtere' : 'Filteri'}
             </Button>
           }
         />
 
         <Toolbar>
-          <div className="grid w-full grid-cols-1 gap-3 md:grid-cols-2">
-            <Field label="Firma">
-              <Select
-                value={selectedTenantId}
-                onChange={(e) => {
-                  setSelectedTenantId(e.target.value);
-                  setSelectedPeriodId('');
-                  setResult(null);
-                }}
-              >
-                {tenants.map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.code} — {t.name}
-                  </option>
-                ))}
-              </Select>
-            </Field>
+          <div className="w-full max-w-xs">
             <Field label="Fiskalni period (opciono)">
               <Select
                 value={selectedPeriodId}
@@ -466,7 +432,7 @@ export function AskDataPage({ user }: { user: CurrentUser }) {
       {/* Učitavanje */}
       {isRunning && (
         <Card>
-          <Spinner label="Deterministička obrada podataka…" />
+          <Spinner label="Obrada podataka…" />
         </Card>
       )}
 

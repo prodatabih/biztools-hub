@@ -23,8 +23,8 @@ export function LandingPage() {
       <header className="border-b border-rule bg-surface print:hidden">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div>
-            <div className="text-lg font-bold tracking-tight text-ink">BizTools OS</div>
-            <div className="text-xs text-ink-faint">Modularna poslovna platforma za BiH · biztools.ba</div>
+            <div className="text-lg font-bold tracking-tight text-ink">BizTools</div>
+            <div className="text-xs text-ink-faint">Poslovna platforma za BiH · biztools.ba</div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -59,13 +59,12 @@ export function LandingPage() {
       <main className="mx-auto max-w-5xl space-y-6 p-4">
         <Card>
           <div className="px-6 py-8">
-            <Badge tone="accent">BizTools OS · Hibridna platforma</Badge>
-            <h1 className="mt-3 text-xl font-semibold text-ink">
-              Jedinstveni poslovni operativni sistem za finansije, računovodstvo i kontroling
+            <h1 className="text-xl font-semibold text-ink">
+              Poslovni alati za finansije, računovodstvo i kontroling
             </h1>
             <p className="mt-2 max-w-2xl text-sm text-ink-soft">
-              Zajednička jezgra firmi, poslovnih partnera, dvoslojnog kontnog plana, zakonskih stopa BiH i jedinstvenog
-              MCP pristupa iz AI klijenata — uz javne brze kalkulatore bez registracije.
+              Upravljanje firmama, finansijskim izvještajima, kamatnim listovima i kreditima na jednom mjestu, uz javne
+              kalkulatore bez prijave.
             </p>
             <div className="mt-5 flex flex-wrap gap-3">
               <Link to={user ? '/app' : '/prijava'}>
@@ -76,10 +75,7 @@ export function LandingPage() {
         </Card>
 
         <Card>
-          <CardHeader
-            title="Javni brzi alati i moduli platforme"
-            description="Kartice se dinamički generišu iz registrovanih modula BizTools OS-a."
-          />
+          <CardHeader title="Javni kalkulatori" />
           <div className="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2">
             {publicCards.length > 0 ? (
               publicCards.map(({ key, card }) => (
@@ -98,8 +94,7 @@ export function LandingPage() {
               ))
             ) : (
               <div className="sm:col-span-2 rounded border border-rule bg-surface-2 p-4 text-sm text-ink-soft">
-                Platformska jezgra (<span className="font-mono text-xs text-ink">BizTools.Core</span>) je aktivna.
-                Javni kalkulatori modula <strong>Kamate</strong> i modul <strong>Analiza bilansa</strong> dodaju se u narednim fazama bez izmjene jezgre.
+                Trenutno nema dostupnih javnih alata.
               </div>
             )}
           </div>

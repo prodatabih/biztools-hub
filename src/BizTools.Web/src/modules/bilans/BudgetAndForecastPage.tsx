@@ -10,13 +10,13 @@ import {
   FiscalPeriodItem,
   LoanObligationsProjectionResult,
   RollingForecastResult,
-  TenantItem,
   VarianceAnalysisResult,
   WhatIfParameters,
   WhatIfScenarioItem,
   WhatIfSimulationResult,
 } from './api';
 import { hasPermission, P } from './api';
+import { useTenant } from '../../core/lib/tenant';
 import { formatDateTime, formatDecimal, formatPercent, UNMEASURABLE_MARK } from '../../core/lib/format';
 import {
   Badge,
@@ -58,12 +58,14 @@ const BUDGET_CAT_OPTIONS = [
 
 export function BudgetAndForecastPage({ user }: { user: CurrentUser }) {
   const qc = useQueryClient();
+  const { activeTenantId, activeTenant } = useTenant();
+  const tenantId = activeTenantId ?? '';
+  const selectedTenant = activeTenant;
   const canWriteBudget = hasPermission(user.permissions, P.BudgetsAssignedWrite);
   const canApproveBudget = hasPermission(user.permissions, P.BudgetsAssignedApprove);
   const canWriteCtrl = hasPermission(user.permissions, P.ControllingAssignedWrite);
 
   const [tab, setTab] = useState<Tab>('budgets');
-  const [tenantId, setTenantId] = useState('');
   const [fiscalYear, setFiscalYear] = useState<number>(new Date().getFullYear());
   const [selectedBudgetId, setSelectedBudgetId] = useState('');
   const [selectedPeriodId, setSelectedPeriodId] = useState('');
@@ -99,17 +101,6 @@ export function BudgetAndForecastPage({ user }: { user: CurrentUser }) {
   const [scenarioName, setScenarioName] = useState('');
   const [scenarioDesc, setScenarioDesc] = useState('');
 
-  const tenantsQuery = useQuery({
-    queryKey: ['tenants-selector'],
-    queryFn: () => apiFetch<TenantItem[]>('/api/v1/tenants'),
-  });
-
-  useEffect(() => {
-    if (!tenantId && tenantsQuery.data && tenantsQuery.data.length > 0) {
-      setTenantId(tenantsQuery.data[0].id);
-    }
-  }, [tenantId, tenantsQuery.data]);
-
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
     enabled: Boolean(tenantId),
@@ -125,7 +116,6 @@ export function BudgetAndForecastPage({ user }: { user: CurrentUser }) {
     }
   }, [periodsQuery.data, selectedPeriodId]);
 
-  const selectedTenant = tenantsQuery.data?.find((t) => t.id === tenantId);
   const currency = selectedTenant?.currency ?? 'BAM';
 
   const budgetsQuery = useQuery({
@@ -352,9 +342,6 @@ export function BudgetAndForecastPage({ user }: { user: CurrentUser }) {
     <>
       <div>
         <h1 className="text-xl font-semibold text-ink">Budžeti, Plan vs. Ostvarenje, Rolling Forecast i Šta-ako</h1>
-        <p className="mt-0.5 text-sm text-ink-soft">
-          Unos 12-mjesečnog budžeta (po P&amp;L grupama ili sintetičkim kontima), analiza odstupanja, reforecast do kraja godine i simulacija scenarija.
-        </p>
       </div>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
@@ -371,14 +358,7 @@ export function BudgetAndForecastPage({ user }: { user: CurrentUser }) {
           }
         />
         <Toolbar>
-          <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-3">
-            <Field label="Firma" htmlFor="bud-tenant">
-              <Select id="bud-tenant" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
-                {tenantsQuery.data?.map((t) => (
-                  <option key={t.id} value={t.id}>{t.code} — {t.name}</option>
-                ))}
-              </Select>
-            </Field>
+          <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2">
             <Field label="Fiskalna godina" htmlFor="bud-year">
               <Input
                 id="bud-year"
@@ -742,7 +722,7 @@ export function BudgetAndForecastPage({ user }: { user: CurrentUser }) {
               <Card>
                 <CardHeader
                   title={`Rolling Forecast (YTD do M${reforecast.actualThroughMonth} + Plan ostatka ${reforecast.fiscalYear}.)`}
-                  description="Zeleni badge označava stvarne mjesece (Actual), neutralni označava plan za ostatak godine (Forecast)."
+                  description="Stvarni mjeseci (Actual) i plan za ostatak godine (Forecast)."
                 />
                 <Table>
                   <thead>
@@ -780,8 +760,8 @@ export function BudgetAndForecastPage({ user }: { user: CurrentUser }) {
         <div className="space-y-4">
           <Card>
             <CardHeader
-              title="Šta-ako (What-If) interaktivni simulator"
-              description="Pomjerajte klizače da trenutno vidite deterministički uticaj na EBITDA, neto dobit i projekciju gotovine."
+              title="Šta-ako (What-If) simulator"
+              description="Pomjerajte klizače da vidite uticaj na EBITDA, neto dobit i projekciju gotovine."
               actions={
                 <Button
                   variant="ghost"

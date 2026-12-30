@@ -40,7 +40,7 @@ function severityLabel(severity: NotificationSeverity): string {
 }
 
 export function DashboardPage() {
-  const { activeTenantId } = useTenant();
+  const { tenants, activeTenantId, setActiveTenantId } = useTenant();
   const queryClient = useQueryClient();
 
   const query = useQuery({
@@ -69,14 +69,36 @@ export function DashboardPage() {
 
   return (
     <div className="space-y-4">
-      <div>
-        <h2 className="text-xl font-semibold text-ink">Komandna tabla</h2>
-        <p className="text-sm text-ink-soft">
-          {data.tenantName ? `Aktivna firma: ${data.tenantName}` : 'Pregled platforme BizTools OS'}
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-xl font-semibold text-ink">Komandna tabla</h2>
+          {data.tenantName && (
+            <p className="text-sm text-ink-soft">Aktivna firma: {data.tenantName}</p>
+          )}
+        </div>
+
+        {tenants.length > 0 && (
+          <div className="w-full sm:w-72">
+            <label htmlFor="dashboard-tenant-switcher" className="mb-1 block text-xs font-medium text-ink-soft">
+              Odaberi firmu
+            </label>
+            <select
+              id="dashboard-tenant-switcher"
+              value={activeTenantId ?? ''}
+              onChange={(e) => setActiveTenantId(e.target.value)}
+              className="w-full rounded border border-rule bg-surface px-2.5 py-1.5 text-sm font-medium text-ink"
+            >
+              {tenants.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.code} · {t.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
-      {/* Osnovni pokazatelji jezgre */}
+      {/* Osnovni pokazatelji */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card className="p-4">
           <div className="text-xs font-medium text-ink-soft">Aktivne firme</div>
@@ -99,7 +121,7 @@ export function DashboardPage() {
       {/* Brze akcije */}
       {data.quickActions.length > 0 && (
         <Card>
-          <CardHeader title="Brze akcije" description="Najčešće radnje za odabranu firmu." />
+          <CardHeader title="Brze akcije" />
           <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-4">
             {data.quickActions.map((a) => (
               <Link
@@ -115,19 +137,16 @@ export function DashboardPage() {
         </Card>
       )}
 
-      {/* Dinamički widgeti aktivnih modula */}
+      {/* Pregled po modulima */}
       <Card>
-        <CardHeader
-          title="Widgeti aktivnih modula"
-          description="Moduli aktivirani za ovu firmu automatski registruju svoje sažetke na ovom ekranu."
-        />
+        <CardHeader title="Pregled aktivnih modula" />
         {data.widgets.length === 0 ? (
           <EmptyState
-            title="Nema aktivnih modulskih widgeta"
-            description="Kada se uključe moduli (Kamatni list, Analiza bilansa…) za ovu firmu, njihovi KPI sažeci će se automatski prikazati ovdje."
+            title="Nema aktivnih modula"
+            description="Uključite željene module u postavkama firme."
             action={
               <Link to="/firme">
-                <Button variant="secondary">Upravljaj firmama i modulima</Button>
+                <Button variant="secondary">Firme i moduli</Button>
               </Link>
             }
           />
@@ -165,18 +184,15 @@ export function DashboardPage() {
         )}
       </Card>
 
-      {/* Obavještenja i podsjetnici (Event Bus) */}
+      {/* Obavještenja i podsjetnici */}
       <Card>
-        <CardHeader
-          title="Obavještenja i podsjetnici"
-          description="Automatska upozorenja iz aktivnih modula (anomalije u bilansu, zaključavanje perioda, obračuni kamata)."
-        />
+        <CardHeader title="Obavještenja i podsjetnici" />
         {notificationsQuery.isLoading ? (
           <Spinner />
         ) : notifications.length === 0 ? (
           <EmptyState
             title="Nema novih obavještenja"
-            description="Kada moduli detektuju anomalije, zaključaju period ili izvrše novi obračun, obavještenja će se pojaviti ovdje."
+            description="Trenutno nema aktivnih podsjetnika za odabranu firmu."
           />
         ) : (
           <div className="divide-y divide-rule">

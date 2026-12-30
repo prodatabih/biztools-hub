@@ -10,7 +10,7 @@ export const kamateModule: ModuleManifest = {
   description: 'Obračun zakonske i ugovorne zatezne kamate (FBiH/RS/BD) i planer kredita sa stvarnim EKS-om.',
   publicCard: {
     title: 'Kalkulator zatezne kamate i EKS kredita',
-    description: 'Trenutni deterministički obračun zatezne kamate za FBiH, RS i Brčko distrikt te stvarnog EKS-a kredita bez prijave.',
+    description: 'Brzi obračun zakonske zatezne kamate (FBiH, RS, Brčko distrikt) i efektivne kamatne stope kredita bez prijave.',
     publicRoute: '/kamate/kalkulator',
     actionLabel: 'Otvori kalkulator →'
   },

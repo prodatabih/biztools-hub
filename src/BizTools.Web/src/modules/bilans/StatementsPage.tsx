@@ -11,9 +11,9 @@ import {
   FiscalPeriodItem,
   ReportSnapshotItem,
   StatementType,
-  TenantItem,
 } from './api';
 import { hasPermission, P } from './api';
+import { useTenant } from '../../core/lib/tenant';
 import { formatDateTime, formatDecimal, formatPercent } from '../../core/lib/format';
 import { DrillDownModal, DrillDownTarget } from './DrillDownModal';
 import {
@@ -46,12 +46,13 @@ type ReportView =
 
 export function StatementsPage({ user }: { user: CurrentUser }) {
   const qc = useQueryClient();
+  const { activeTenantId } = useTenant();
+  const tenantId = activeTenantId ?? '';
   const canGenerate = hasPermission(user.permissions, P.ReportsAssignedGenerate);
   const canApprove = hasPermission(user.permissions, P.ReportsAssignedApprove);
   const canExport = hasPermission(user.permissions, P.ReportsAssignedExport);
   const canDrillDown = hasPermission(user.permissions, P.ControllingAssignedRead);
 
-  const [tenantId, setTenantId] = useState('');
   const [periodId, setPeriodId] = useState('');
   const [comparePeriodId, setComparePeriodId] = useState('');
   const [view, setView] = useState<ReportView>('BalanceSheet');
@@ -60,17 +61,6 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
   const [notesDraftText, setNotesDraftText] = useState('');
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [finalizeTarget, setFinalizeTarget] = useState<ReportSnapshotItem | null>(null);
-
-  const tenantsQuery = useQuery({
-    queryKey: ['tenants-selector'],
-    queryFn: () => apiFetch<TenantItem[]>('/api/v1/tenants'),
-  });
-
-  useEffect(() => {
-    if (!tenantId && tenantsQuery.data && tenantsQuery.data.length > 0) {
-      setTenantId(tenantsQuery.data[0].id);
-    }
-  }, [tenantId, tenantsQuery.data]);
 
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
@@ -214,9 +204,6 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
     <>
       <div>
         <h1 className="text-xl font-semibold text-ink">Zakonski finansijski izvještaji</h1>
-        <p className="mt-0.5 text-sm text-ink-soft">
-          Bilans stanja, Bilans uspjeha, Novčani tokovi (indirektni/direktni), Promjene na kapitalu i AI-asistirane Bilješke (FBiH – FIA / RS – APIF).
-        </p>
       </div>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
@@ -238,15 +225,7 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
         />
 
         <Toolbar>
-          <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            <Field label="Firma" htmlFor="st-tenant">
-              <Select id="st-tenant" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
-                {tenantsQuery.data?.map((t) => (
-                  <option key={t.id} value={t.id}>{t.code} — {t.name}</option>
-                ))}
-              </Select>
-            </Field>
-
+          <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-3">
             <Field label="Tekući period" htmlFor="st-period">
               <Select id="st-period" value={periodId} onChange={(e) => setPeriodId(e.target.value)}>
                 {periodsQuery.data?.map((p) => (
@@ -475,7 +454,7 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
         ) : !notes ? (
           <EmptyState
             title="Nacrt Bilješki uz FI još nije generisan"
-            description="Sistem kombinuje odobrenu poslovnu politiku i determinističke bilanse da sastavi nacrt spreman za reviziju."
+            description="Nacrt zabilješki na osnovu poslovne politike i podataka bilansa."
             action={
               canGenerate ? (
                 <Button variant="primary" disabled={generateNotesMutation.isPending} onClick={() => generateNotesMutation.mutate()}>

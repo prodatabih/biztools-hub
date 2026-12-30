@@ -6,9 +6,9 @@ import {
   apiFetch,
   CurrentUser,
   fileToBase64,
-  TenantItem,
 } from './api';
 import { hasPermission, P } from './api';
+import { useTenant } from '../../core/lib/tenant';
 import { formatDateTime, formatDecimal } from '../../core/lib/format';
 import {
   Badge,
@@ -21,7 +21,6 @@ import {
   Field,
   Input,
   Notice,
-  Select,
   Spinner,
   Table,
   Td,
@@ -33,26 +32,16 @@ import {
 
 export function PolicyPage({ user }: { user: CurrentUser }) {
   const qc = useQueryClient();
+  const { activeTenantId } = useTenant();
+  const tenantId = activeTenantId ?? '';
   const canWrite = hasPermission(user.permissions, P.PoliciesAssignedWrite);
   const canApprove = hasPermission(user.permissions, P.PoliciesAssignedApprove);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  const [tenantId, setTenantId] = useState('');
   const [fiscalYear, setFiscalYear] = useState(new Date().getFullYear());
   const [rawText, setRawText] = useState('');
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [approveTarget, setApproveTarget] = useState<AccountingPolicyItem | null>(null);
-
-  const tenantsQuery = useQuery({
-    queryKey: ['tenants-selector'],
-    queryFn: () => apiFetch<TenantItem[]>('/api/v1/tenants'),
-  });
-
-  useEffect(() => {
-    if (!tenantId && tenantsQuery.data && tenantsQuery.data.length > 0) {
-      setTenantId(tenantsQuery.data[0].id);
-    }
-  }, [tenantId, tenantsQuery.data]);
 
   const policyQuery = useQuery({
     queryKey: ['policy-active', tenantId, fiscalYear],
@@ -130,16 +119,13 @@ export function PolicyPage({ user }: { user: CurrentUser }) {
     <>
       <div>
         <h1 className="text-xl font-semibold text-ink">Poslovna i računovodstvena politika</h1>
-        <p className="mt-0.5 text-sm text-ink-soft">
-          Učitajte PDF, DOCX, MD ili TXT dokument (ili unesite tekst) — sistem izvlači strukturirana pravila za Bilješke uz FI.
-        </p>
       </div>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
 
       <Card>
         <CardHeader
-          title="Izbor firme i godine"
+          title="Fiskalna godina i dokument politike"
           actions={
             canWrite && tenantId ? (
               <>
@@ -153,15 +139,6 @@ export function PolicyPage({ user }: { user: CurrentUser }) {
         />
         <Toolbar>
           <div className="flex flex-wrap items-end gap-3">
-            <div className="w-72">
-              <Field label="Firma" htmlFor="pol-tenant">
-                <Select id="pol-tenant" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
-                  {tenantsQuery.data?.map((t) => (
-                    <option key={t.id} value={t.id}>{t.code} — {t.name}</option>
-                  ))}
-                </Select>
-              </Field>
-            </div>
             <div className="w-36">
               <Field label="Fiskalna godina" htmlFor="pol-year">
                 <Input

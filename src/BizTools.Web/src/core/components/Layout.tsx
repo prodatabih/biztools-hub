@@ -78,7 +78,7 @@ const THEME_OPTIONS: readonly { value: ThemeMode; label: string }[] = [
 
 export function Layout({ children }: { children: ReactNode }) {
   const { user, logout, hasAnyPermission } = useAuth();
-  const { tenants, activeTenant, setActiveTenantId, isModuleEnabled } = useTenant();
+  const { activeTenant, isModuleEnabled } = useTenant();
   const { mode, setMode } = useTheme();
   const location = useLocation();
   const navigate = useNavigate();
@@ -139,24 +139,16 @@ export function Layout({ children }: { children: ReactNode }) {
           <div className="text-xs text-ink-faint">Poslovna platforma · biztools.ba</div>
         </Link>
 
-        {tenants.length > 0 && (
-          <div className="mt-3">
-            <label htmlFor="tenant-switcher" className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-ink-faint">
-              Aktivna firma
-            </label>
-            <select
-              id="tenant-switcher"
-              value={activeTenant?.id ?? ''}
-              onChange={(e) => setActiveTenantId(e.target.value)}
-              className="w-full rounded border border-rule bg-surface px-2 py-1.5 text-xs font-medium text-ink"
-            >
-              {tenants.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.code} · {t.name}
-                </option>
-              ))}
-            </select>
-          </div>
+        {activeTenant && (
+          <Link
+            to="/app"
+            onClick={() => setDrawerOpen(false)}
+            className="mt-2.5 block rounded border border-rule bg-surface-2 px-2.5 py-1.5 text-xs hover:bg-accent-wash"
+            title="Promijeni aktivnu firmu na glavnom ekranu"
+          >
+            <span className="block text-[10px] font-semibold uppercase tracking-wider text-ink-faint">Aktivna firma</span>
+            <span className="block truncate font-medium text-ink">{activeTenant.name}</span>
+          </Link>
         )}
       </div>
 
