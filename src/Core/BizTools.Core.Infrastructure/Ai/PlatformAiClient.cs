@@ -1,0 +1,660 @@
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using BizTools.Core.Application.Abstractions;
+using BizTools.Core.Contracts.Common;
+using BizTools.Core.Contracts.Platform;
+using BizTools.Core.Domain.Entities;
+using BizTools.Core.Infrastructure.Persistence;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace BizTools.Core.Infrastructure.Ai;
+
+/// <summary>
+/// Jedinstveni platformski AI klijent za Gemini, OpenAI i Anthropic sa podrškom za:
+/// - centralno podešavanje u bazi (šifrovano putem ASP.NET Core DataProtection) uz fallback na env varijable (Ai:*),
+/// - obično dovršavanje teksta (CompleteAsync) za 5 Bilans AI funkcija,
+/// - višestepeni tool-calling (ChatWithToolsAsync) za ugrađeni AI asistent uz Zero-Hallucination Math.
+/// </summary>
+public sealed class PlatformAiClient(
+    IServiceScopeFactory scopeFactory,
+    IDataProtectionProvider dataProtectionProvider,
+    IConfiguration configuration,
+    IHttpClientFactory httpClientFactory,
+    ILogger<PlatformAiClient> logger) : IPlatformAiClient
+{
+    internal const string ApiKeyProtectionPurpose = "BizTools.AiSettings.ApiKey.v1";
+    private const int MaxToolRounds = 6;
+    private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
+
+    private IDataProtector Protector => dataProtectionProvider.CreateProtector(ApiKeyProtectionPurpose);
+
+    private sealed record ResolvedConfig(
+        string Provider,
+        string? ApiKey,
+        string Model,
+        string? BaseUrl,
+        bool IsChatEnabled,
+        string Source);
+
+    public async Task<AiEffectiveConfigInfo> GetEffectiveConfigInfoAsync(CancellationToken ct = default)
+    {
+        var cfg = await ResolveConfigAsync(ct);
+        var isConfigured = !string.Equals(cfg.Provider, "Mock", StringComparison.OrdinalIgnoreCase)
+                           && !string.IsNullOrWhiteSpace(cfg.ApiKey);
+        return new AiEffectiveConfigInfo(cfg.Provider, cfg.Model, isConfigured, cfg.IsChatEnabled, cfg.Source);
+    }
+
+    public async Task<string> CompleteAsync(string systemPrompt, string userPrompt, CancellationToken ct = default)
+    {
+        var cfg = await ResolveConfigAsync(ct);
+        if (string.Equals(cfg.Provider, "Mock", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(cfg.ApiKey))
+        {
+            return $"[Mock AI odgovor] Primljen zahtjev dužine {userPrompt.Length} znakova. Konfigurišite AI provajdera i API ključ na ekranu AI postavke.";
+        }
+
+        return cfg.Provider.ToLowerInvariant() switch
+        {
+            "gemini" => await CompleteGeminiAsync(cfg, systemPrompt, userPrompt, ct),
+            "openai" => await CompleteOpenAiAsync(cfg, systemPrompt, userPrompt, ct),
+            "anthropic" => await CompleteAnthropicAsync(cfg, systemPrompt, userPrompt, ct),
+            _ => throw DomainException.Validation("ai.unsupported_provider", $"Nepoznat AI provajder: {cfg.Provider}")
+        };
+    }
+
+    public async Task<AiChatCompletionResult> ChatWithToolsAsync(
+        string systemPrompt,
+        IReadOnlyList<AiConversationTurn> history,
+        IReadOnlyList<AiToolDefinition> tools,
+        Func<string, string, CancellationToken, Task<string>> executeToolAsync,
+        CancellationToken ct = default)
+    {
+        var cfg = await ResolveConfigAsync(ct);
+        if (string.Equals(cfg.Provider, "Mock", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(cfg.ApiKey))
+        {
+            throw DomainException.PreconditionFailed(
+                "ai.not_configured",
+                "AI asistent još nije povezan sa API ključem. Administrator može unijeti Google Gemini, OpenAI ili Anthropic ključ na ekranu „AI postavke“.");
+        }
+
+        return cfg.Provider.ToLowerInvariant() switch
+        {
+            "gemini" => await ChatGeminiWithToolsAsync(cfg, systemPrompt, history, tools, executeToolAsync, ct),
+            "openai" => await ChatOpenAiWithToolsAsync(cfg, systemPrompt, history, tools, executeToolAsync, ct),
+            "anthropic" => await ChatAnthropicWithToolsAsync(cfg, systemPrompt, history, tools, executeToolAsync, ct),
+            _ => throw DomainException.Validation("ai.unsupported_provider", $"Nepoznat AI provajder: {cfg.Provider}")
+        };
+    }
+
+    public async Task<AiConnectionTestResult> TestConnectionAsync(
+        string provider,
+        string? apiKeyOverride,
+        string? model,
+        string? baseUrl,
+        CancellationToken ct = default)
+    {
+        var normalized = NormalizeProvider(provider);
+        var effectiveModel = ResolveDefaultModel(normalized, model);
+
+        if (normalized == "Mock")
+            return new AiConnectionTestResult(true, "Mock", "mock", "AI provajder je trenutno isključen (Mock režim).");
+
+        var resolvedKey = apiKeyOverride?.Trim();
+        if (string.IsNullOrWhiteSpace(resolvedKey))
+        {
+            var existing = await ResolveConfigAsync(ct);
+            resolvedKey = existing.ApiKey;
+        }
+
+        if (string.IsNullOrWhiteSpace(resolvedKey))
+            return new AiConnectionTestResult(false, normalized, effectiveModel, "API ključ nije unesen.");
+
+        var cfg = new ResolvedConfig(normalized, resolvedKey, effectiveModel, baseUrl?.Trim(), true, "Test");
+        try
+        {
+            var reply = normalized switch
+            {
+                "Gemini" => await CompleteGeminiAsync(cfg, "Odgovori kratko na bosanskom.", "Napiši samo: Veza sa Gemini je aktivna.", ct),
+                "OpenAI" => await CompleteOpenAiAsync(cfg, "Odgovori kratko na bosanskom.", "Napiši samo: Veza sa OpenAI je aktivna.", ct),
+                "Anthropic" => await CompleteAnthropicAsync(cfg, "Odgovori kratko na bosanskom.", "Napiši samo: Veza sa Anthropic je aktivna.", ct),
+                _ => throw new InvalidOperationException("Nepoznat provajder.")
+            };
+            return new AiConnectionTestResult(true, normalized, effectiveModel, $"Uspješno povezano ({effectiveModel}): {reply.Trim()}");
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Test AI veze nije uspio za provajdera {Provider}", normalized);
+            return new AiConnectionTestResult(false, normalized, effectiveModel, $"Povezivanje nije uspjelo: {ex.Message}");
+        }
+    }
+
+    private async Task<ResolvedConfig> ResolveConfigAsync(CancellationToken ct)
+    {
+        AiPlatformSetting? dbSetting = null;
+        try
+        {
+            using var scope = scopeFactory.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
+            var bypass = scope.ServiceProvider.GetRequiredService<IRlsBypassAccessor>();
+            using (bypass.BeginBypass())
+            {
+                dbSetting = await db.AiPlatformSettings
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(x => x.Key == AiPlatformSetting.DefaultKey, ct);
+            }
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex, "Čitanje core.ai_platform_settings nije uspjelo; koristi se IConfiguration fallback.");
+        }
+
+        if (dbSetting is not null)
+        {
+            var provider = NormalizeProvider(dbSetting.Provider);
+            string? decryptedKey = null;
+            if (!string.IsNullOrWhiteSpace(dbSetting.EncryptedApiKey))
+            {
+                try
+                {
+                    decryptedKey = Protector.Unprotect(dbSetting.EncryptedApiKey);
+                }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Dešifrovanje AI API ključa iz baze nije uspjelo.");
+                }
+            }
+
+            if (!string.Equals(provider, "Mock", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(decryptedKey))
+            {
+                return new ResolvedConfig(
+                    provider,
+                    decryptedKey,
+                    ResolveDefaultModel(provider, dbSetting.Model),
+                    dbSetting.BaseUrl,
+                    dbSetting.IsChatEnabled,
+                    "Database");
+            }
+        }
+
+        var envProvider = NormalizeProvider(configuration["Ai:Provider"] ?? "Mock");
+        var envKey = configuration["Ai:ApiKey"];
+        var envModel = ResolveDefaultModel(envProvider, configuration["Ai:Model"]);
+        var envBaseUrl = configuration["Ai:BaseUrl"];
+        var chatEnabled = dbSetting?.IsChatEnabled ?? true;
+
+        if (!string.Equals(envProvider, "Mock", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(envKey))
+        {
+            return new ResolvedConfig(envProvider, envKey, envModel, envBaseUrl, chatEnabled, "Environment");
+        }
+
+        return new ResolvedConfig("Mock", null, "mock", null, chatEnabled, "Mock");
+    }
+
+    // ─── GEMINI (generateContent + functionDeclarations) ──────────────────────────────────
+
+    private async Task<string> CompleteGeminiAsync(ResolvedConfig cfg, string systemPrompt, string userPrompt, CancellationToken ct)
+    {
+        var baseUrl = string.IsNullOrWhiteSpace(cfg.BaseUrl)
+            ? "https://generativelanguage.googleapis.com/v1beta"
+            : cfg.BaseUrl.TrimEnd('/');
+
+        var client = httpClientFactory.CreateClient("AiClient");
+        client.Timeout = TimeSpan.FromSeconds(60);
+
+        using var req = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{baseUrl}/models/{Uri.EscapeDataString(cfg.Model)}:generateContent?key={Uri.EscapeDataString(cfg.ApiKey!)}");
+
+        var payload = new
+        {
+            systemInstruction = new { parts = new[] { new { text = systemPrompt } } },
+            contents = new[] { new { role = "user", parts = new[] { new { text = userPrompt } } } }
+        };
+        req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+        using var resp = await client.SendAsync(req, ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+            throw new DomainException("ai.provider_error", ExtractProviderError("Gemini", (int)resp.StatusCode, body), 502);
+
+        using var doc = JsonDocument.Parse(body);
+        return ExtractGeminiText(doc.RootElement);
+    }
+
+    private async Task<AiChatCompletionResult> ChatGeminiWithToolsAsync(
+        ResolvedConfig cfg,
+        string systemPrompt,
+        IReadOnlyList<AiConversationTurn> history,
+        IReadOnlyList<AiToolDefinition> tools,
+        Func<string, string, CancellationToken, Task<string>> executeToolAsync,
+        CancellationToken ct)
+    {
+        var baseUrl = string.IsNullOrWhiteSpace(cfg.BaseUrl)
+            ? "https://generativelanguage.googleapis.com/v1beta"
+            : cfg.BaseUrl.TrimEnd('/');
+
+        var client = httpClientFactory.CreateClient("AiClient");
+        client.Timeout = TimeSpan.FromSeconds(90);
+
+        var contents = new List<object>();
+        foreach (var turn in history)
+        {
+            contents.Add(new
+            {
+                role = string.Equals(turn.Role, "assistant", StringComparison.OrdinalIgnoreCase) ? "model" : "user",
+                parts = new object[] { new { text = turn.Content } }
+            });
+        }
+
+        object[]? geminiTools = tools.Count > 0
+            ?
+            [
+                new
+                {
+                    functionDeclarations = tools.Select(t => new
+                    {
+                        name = t.Name,
+                        description = t.Description,
+                        parameters = t.ParametersSchema
+                    }).ToArray()
+                }
+            ]
+            : null;
+
+        var toolsUsed = new List<string>();
+
+        for (var round = 0; round < MaxToolRounds; round++)
+        {
+            var payloadDict = new Dictionary<string, object>
+            {
+                ["systemInstruction"] = new { parts = new[] { new { text = systemPrompt } } },
+                ["contents"] = contents
+            };
+            if (geminiTools is not null)
+                payloadDict["tools"] = geminiTools;
+
+            using var req = new HttpRequestMessage(
+                HttpMethod.Post,
+                $"{baseUrl}/models/{Uri.EscapeDataString(cfg.Model)}:generateContent?key={Uri.EscapeDataString(cfg.ApiKey!)}");
+            req.Content = new StringContent(JsonSerializer.Serialize(payloadDict), Encoding.UTF8, "application/json");
+
+            using var resp = await client.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                throw new DomainException("ai.provider_error", ExtractProviderError("Gemini", (int)resp.StatusCode, body), 502);
+
+            using var doc = JsonDocument.Parse(body);
+            if (!doc.RootElement.TryGetProperty("candidates", out var candidates) || candidates.GetArrayLength() == 0)
+                return new AiChatCompletionResult("Gemini nije vratio odgovor. Pokušajte preformulisati pitanje.", toolsUsed, cfg.Provider, cfg.Model);
+
+            var contentEl = candidates[0].GetProperty("content");
+            var partsEl = contentEl.GetProperty("parts");
+
+            var functionCalls = new List<(string Name, string ArgsJson)>();
+            var textParts = new List<string>();
+
+            foreach (var part in partsEl.EnumerateArray())
+            {
+                if (part.TryGetProperty("functionCall", out var fc))
+                {
+                    var name = fc.GetProperty("name").GetString() ?? "";
+                    var argsJson = fc.TryGetProperty("args", out var argsEl) ? argsEl.GetRawText() : "{}";
+                    functionCalls.Add((name, argsJson));
+                }
+                else if (part.TryGetProperty("text", out var txt))
+                {
+                    var s = txt.GetString();
+                    if (!string.IsNullOrWhiteSpace(s))
+                        textParts.Add(s);
+                }
+            }
+
+            if (functionCalls.Count == 0)
+            {
+                var finalText = string.Join("\n\n", textParts).Trim();
+                if (string.IsNullOrEmpty(finalText))
+                    finalText = "Odgovor je prazan. Pokušajte ponovo.";
+                return new AiChatCompletionResult(finalText, toolsUsed.Distinct().ToList(), cfg.Provider, cfg.Model);
+            }
+
+            // Sačuvaj modelov zahtjev (uključujući thoughtSignature ako postoji) u konverzaciju
+            contents.Add(JsonSerializer.Deserialize<JsonElement>(contentEl.GetRawText()));
+
+            // Izvrši sve tražene alate deterministički na backendu
+            var responseParts = new List<object>();
+            foreach (var (name, argsJson) in functionCalls)
+            {
+                toolsUsed.Add(name);
+                var toolResultJson = await executeToolAsync(name, argsJson, ct);
+                object wrappedResponse;
+                try
+                {
+                    using var parsed = JsonDocument.Parse(toolResultJson);
+                    wrappedResponse = parsed.RootElement.ValueKind == JsonValueKind.Object
+                        ? JsonSerializer.Deserialize<JsonElement>(toolResultJson)
+                        : new { result = JsonSerializer.Deserialize<JsonElement>(toolResultJson) };
+                }
+                catch
+                {
+                    wrappedResponse = new { result = toolResultJson };
+                }
+
+                responseParts.Add(new
+                {
+                    functionResponse = new
+                    {
+                        name,
+                        response = wrappedResponse
+                    }
+                });
+            }
+
+            contents.Add(new { role = "user", parts = responseParts });
+        }
+
+        return new AiChatCompletionResult(
+            "Dostignut je maksimalan broj koraka obrade za jedno pitanje. Pokušajte suziti upit.",
+            toolsUsed.Distinct().ToList(),
+            cfg.Provider,
+            cfg.Model);
+    }
+
+    // ─── OPENAI (/chat/completions + tools) ───────────────────────────────────────────────
+
+    private async Task<string> CompleteOpenAiAsync(ResolvedConfig cfg, string systemPrompt, string userPrompt, CancellationToken ct)
+    {
+        var baseUrl = string.IsNullOrWhiteSpace(cfg.BaseUrl) ? "https://api.openai.com/v1" : cfg.BaseUrl.TrimEnd('/');
+        var client = httpClientFactory.CreateClient("AiClient");
+        client.Timeout = TimeSpan.FromSeconds(60);
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/chat/completions");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey);
+        var payload = new
+        {
+            model = cfg.Model,
+            messages = new[]
+            {
+                new { role = "system", content = systemPrompt },
+                new { role = "user", content = userPrompt }
+            }
+        };
+        req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+        using var resp = await client.SendAsync(req, ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+            throw new DomainException("ai.provider_error", ExtractProviderError("OpenAI", (int)resp.StatusCode, body), 502);
+
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.GetProperty("choices")[0].GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
+    }
+
+    private async Task<AiChatCompletionResult> ChatOpenAiWithToolsAsync(
+        ResolvedConfig cfg,
+        string systemPrompt,
+        IReadOnlyList<AiConversationTurn> history,
+        IReadOnlyList<AiToolDefinition> tools,
+        Func<string, string, CancellationToken, Task<string>> executeToolAsync,
+        CancellationToken ct)
+    {
+        var baseUrl = string.IsNullOrWhiteSpace(cfg.BaseUrl) ? "https://api.openai.com/v1" : cfg.BaseUrl.TrimEnd('/');
+        var client = httpClientFactory.CreateClient("AiClient");
+        client.Timeout = TimeSpan.FromSeconds(90);
+
+        var messages = new List<object> { new { role = "system", content = systemPrompt } };
+        foreach (var turn in history)
+        {
+            messages.Add(new
+            {
+                role = string.Equals(turn.Role, "assistant", StringComparison.OrdinalIgnoreCase) ? "assistant" : "user",
+                content = turn.Content
+            });
+        }
+
+        var openAiTools = tools.Select(t => new
+        {
+            type = "function",
+            function = new
+            {
+                name = t.Name,
+                description = t.Description,
+                parameters = t.ParametersSchema
+            }
+        }).ToArray();
+
+        var toolsUsed = new List<string>();
+
+        for (var round = 0; round < MaxToolRounds; round++)
+        {
+            var payloadDict = new Dictionary<string, object>
+            {
+                ["model"] = cfg.Model,
+                ["messages"] = messages
+            };
+            if (openAiTools.Length > 0)
+                payloadDict["tools"] = openAiTools;
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/chat/completions");
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", cfg.ApiKey);
+            req.Content = new StringContent(JsonSerializer.Serialize(payloadDict), Encoding.UTF8, "application/json");
+
+            using var resp = await client.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                throw new DomainException("ai.provider_error", ExtractProviderError("OpenAI", (int)resp.StatusCode, body), 502);
+
+            using var doc = JsonDocument.Parse(body);
+            var msgEl = doc.RootElement.GetProperty("choices")[0].GetProperty("message");
+
+            if (msgEl.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind == JsonValueKind.Array && toolCalls.GetArrayLength() > 0)
+            {
+                messages.Add(JsonSerializer.Deserialize<JsonElement>(msgEl.GetRawText()));
+
+                foreach (var call in toolCalls.EnumerateArray())
+                {
+                    var callId = call.GetProperty("id").GetString() ?? "";
+                    var fn = call.GetProperty("function");
+                    var name = fn.GetProperty("name").GetString() ?? "";
+                    var argsJson = fn.TryGetProperty("arguments", out var a) ? (a.GetString() ?? "{}") : "{}";
+                    toolsUsed.Add(name);
+                    var toolResult = await executeToolAsync(name, argsJson, ct);
+                    messages.Add(new { role = "tool", tool_call_id = callId, content = toolResult });
+                }
+                continue;
+            }
+
+            var content = msgEl.TryGetProperty("content", out var c) ? c.GetString() ?? "" : "";
+            return new AiChatCompletionResult(content.Trim(), toolsUsed.Distinct().ToList(), cfg.Provider, cfg.Model);
+        }
+
+        return new AiChatCompletionResult(
+            "Dostignut je maksimalan broj koraka obrade za jedno pitanje.",
+            toolsUsed.Distinct().ToList(),
+            cfg.Provider,
+            cfg.Model);
+    }
+
+    // ─── ANTHROPIC (/messages + tools) ────────────────────────────────────────────────────
+
+    private async Task<string> CompleteAnthropicAsync(ResolvedConfig cfg, string systemPrompt, string userPrompt, CancellationToken ct)
+    {
+        var baseUrl = string.IsNullOrWhiteSpace(cfg.BaseUrl) ? "https://api.anthropic.com/v1" : cfg.BaseUrl.TrimEnd('/');
+        var client = httpClientFactory.CreateClient("AiClient");
+        client.Timeout = TimeSpan.FromSeconds(60);
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/messages");
+        req.Headers.Add("x-api-key", cfg.ApiKey);
+        req.Headers.Add("anthropic-version", "2023-06-01");
+        var payload = new
+        {
+            model = cfg.Model,
+            max_tokens = 2048,
+            system = systemPrompt,
+            messages = new[] { new { role = "user", content = userPrompt } }
+        };
+        req.Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json");
+
+        using var resp = await client.SendAsync(req, ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+            throw new DomainException("ai.provider_error", ExtractProviderError("Anthropic", (int)resp.StatusCode, body), 502);
+
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.GetProperty("content")[0].GetProperty("text").GetString() ?? string.Empty;
+    }
+
+    private async Task<AiChatCompletionResult> ChatAnthropicWithToolsAsync(
+        ResolvedConfig cfg,
+        string systemPrompt,
+        IReadOnlyList<AiConversationTurn> history,
+        IReadOnlyList<AiToolDefinition> tools,
+        Func<string, string, CancellationToken, Task<string>> executeToolAsync,
+        CancellationToken ct)
+    {
+        var baseUrl = string.IsNullOrWhiteSpace(cfg.BaseUrl) ? "https://api.anthropic.com/v1" : cfg.BaseUrl.TrimEnd('/');
+        var client = httpClientFactory.CreateClient("AiClient");
+        client.Timeout = TimeSpan.FromSeconds(90);
+
+        var messages = new List<object>();
+        foreach (var turn in history)
+        {
+            messages.Add(new
+            {
+                role = string.Equals(turn.Role, "assistant", StringComparison.OrdinalIgnoreCase) ? "assistant" : "user",
+                content = turn.Content
+            });
+        }
+
+        var anthropicTools = tools.Select(t => new
+        {
+            name = t.Name,
+            description = t.Description,
+            input_schema = t.ParametersSchema
+        }).ToArray();
+
+        var toolsUsed = new List<string>();
+
+        for (var round = 0; round < MaxToolRounds; round++)
+        {
+            var payloadDict = new Dictionary<string, object>
+            {
+                ["model"] = cfg.Model,
+                ["max_tokens"] = 4096,
+                ["system"] = systemPrompt,
+                ["messages"] = messages
+            };
+            if (anthropicTools.Length > 0)
+                payloadDict["tools"] = anthropicTools;
+
+            using var req = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/messages");
+            req.Headers.Add("x-api-key", cfg.ApiKey);
+            req.Headers.Add("anthropic-version", "2023-06-01");
+            req.Content = new StringContent(JsonSerializer.Serialize(payloadDict), Encoding.UTF8, "application/json");
+
+            using var resp = await client.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                throw new DomainException("ai.provider_error", ExtractProviderError("Anthropic", (int)resp.StatusCode, body), 502);
+
+            using var doc = JsonDocument.Parse(body);
+            var contentBlocks = doc.RootElement.GetProperty("content");
+            var toolUses = new List<(string Id, string Name, string InputJson)>();
+            var textParts = new List<string>();
+
+            foreach (var block in contentBlocks.EnumerateArray())
+            {
+                var type = block.GetProperty("type").GetString();
+                if (type == "tool_use")
+                {
+                    toolUses.Add((
+                        block.GetProperty("id").GetString() ?? "",
+                        block.GetProperty("name").GetString() ?? "",
+                        block.TryGetProperty("input", out var inp) ? inp.GetRawText() : "{}"));
+                }
+                else if (type == "text" && block.TryGetProperty("text", out var t))
+                {
+                    var s = t.GetString();
+                    if (!string.IsNullOrWhiteSpace(s)) textParts.Add(s);
+                }
+            }
+
+            if (toolUses.Count == 0)
+                return new AiChatCompletionResult(string.Join("\n\n", textParts).Trim(), toolsUsed.Distinct().ToList(), cfg.Provider, cfg.Model);
+
+            messages.Add(new { role = "assistant", content = JsonSerializer.Deserialize<JsonElement>(contentBlocks.GetRawText()) });
+            var toolResults = new List<object>();
+            foreach (var (id, name, inputJson) in toolUses)
+            {
+                toolsUsed.Add(name);
+                var resultJson = await executeToolAsync(name, inputJson, ct);
+                toolResults.Add(new { type = "tool_result", tool_use_id = id, content = resultJson });
+            }
+            messages.Add(new { role = "user", content = toolResults });
+        }
+
+        return new AiChatCompletionResult(
+            "Dostignut je maksimalan broj koraka obrade za jedno pitanje.",
+            toolsUsed.Distinct().ToList(),
+            cfg.Provider,
+            cfg.Model);
+    }
+
+    private static string ExtractGeminiText(JsonElement root)
+    {
+        if (!root.TryGetProperty("candidates", out var cands) || cands.GetArrayLength() == 0)
+            return string.Empty;
+        var parts = cands[0].GetProperty("content").GetProperty("parts");
+        var sb = new StringBuilder();
+        foreach (var p in parts.EnumerateArray())
+        {
+            if (p.TryGetProperty("text", out var t))
+                sb.Append(t.GetString());
+        }
+        return sb.ToString();
+    }
+
+    private static string ExtractProviderError(string provider, int statusCode, string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("error", out var err))
+            {
+                if (err.ValueKind == JsonValueKind.Object && err.TryGetProperty("message", out var msg))
+                    return $"{provider} ({statusCode}): {msg.GetString()}";
+                if (err.ValueKind == JsonValueKind.String)
+                    return $"{provider} ({statusCode}): {err.GetString()}";
+            }
+        }
+        catch { }
+
+        return $"{provider} je vratio grešku HTTP {statusCode}. Provjerite API ključ i naziv modela.";
+    }
+
+    public static string NormalizeProvider(string? provider) =>
+        (provider?.Trim().ToLowerInvariant()) switch
+        {
+            "gemini" => "Gemini",
+            "openai" => "OpenAI",
+            "anthropic" => "Anthropic",
+            _ => "Mock"
+        };
+
+    public static string ResolveDefaultModel(string provider, string? model)
+    {
+        if (!string.IsNullOrWhiteSpace(model))
+            return model.Trim();
+
+        return provider switch
+        {
+            "Gemini" => "gemini-2.5-flash",
+            "OpenAI" => "gpt-4o-mini",
+            "Anthropic" => "claude-sonnet-4-5",
+            _ => "mock"
+        };
+    }
+}

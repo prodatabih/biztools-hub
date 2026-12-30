@@ -30,6 +30,8 @@ import {
   McpAccessPage,
   McpCallsPage
 } from './core/pages/AuditAndMcpPages';
+import { AiAssistantPage } from './core/pages/AiAssistantPage';
+import { AiSettingsPage } from './core/pages/AiSettingsPage';
 import { registeredModules } from './modules';
 
 const queryClient = new QueryClient({
@@ -115,6 +117,7 @@ export function App() {
 
                 {/* Zaštićene Workspace rute */}
                 <Route path="/app" element={<WorkspaceGuard><DashboardPage /></WorkspaceGuard>} />
+                <Route path="/ai-asistent" element={<WorkspaceGuard><AiAssistantPage /></WorkspaceGuard>} />
                 <Route path="/pretraga" element={<WorkspaceGuard><SearchPage /></WorkspaceGuard>} />
                 <Route
                   path="/firme"
@@ -161,6 +164,14 @@ export function App() {
                   element={
                     <WorkspaceGuard permissions={[CorePermissions.AdminUsersRead, CorePermissions.AdminRolesRead]}>
                       <UsersAndRolesPage />
+                    </WorkspaceGuard>
+                  }
+                />
+                <Route
+                  path="/ai-postavke"
+                  element={
+                    <WorkspaceGuard permissions={[CorePermissions.AdminUsersWrite]}>
+                      <AiSettingsPage />
                     </WorkspaceGuard>
                   }
                 />

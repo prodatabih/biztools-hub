@@ -56,6 +56,7 @@ builder.Services.ConfigureApplicationCookie(options =>
 });
 
 builder.Services.AddBizToolsMcp();
+builder.Services.AddScoped<BizTools.Api.Services.AiChatService>();
 
 var mvcBuilder = builder.Services.AddControllers()
     .AddJsonOptions(options =>

@@ -39,7 +39,10 @@ public sealed class McpTokenAuthenticationHandler(
             return AuthenticateResult.Fail(GenericFailureMessage);
 
         var plaintext = authHeader["Bearer ".Length..].Trim();
-        if (string.IsNullOrEmpty(plaintext) || !plaintext.StartsWith(McpTokenService.TokenPrefixMarker, StringComparison.Ordinal))
+        var validPrefix = !string.IsNullOrEmpty(plaintext) &&
+            (plaintext.StartsWith(McpTokenService.TokenPrefixMarker, StringComparison.Ordinal) ||
+             plaintext.StartsWith(McpTokenService.OAuthTokenPrefixMarker, StringComparison.Ordinal));
+        if (!validPrefix)
             return AuthenticateResult.Fail(GenericFailureMessage);
 
         var hash = McpTokenService.ComputeSha256Hex(plaintext);
@@ -87,7 +90,9 @@ public sealed class McpTokenAuthenticationHandler(
     protected override Task HandleChallengeAsync(AuthenticationProperties properties)
     {
         Response.StatusCode = StatusCodes.Status401Unauthorized;
-        Response.Headers["WWW-Authenticate"] = "Bearer";
+        var baseUrl = $"{Request.Scheme}://{Request.Host}";
+        Response.Headers["WWW-Authenticate"] =
+            $"Bearer resource_metadata=\"{baseUrl}/.well-known/oauth-protected-resource/mcp\", scope=\"mcp:access\"";
         return Task.CompletedTask;
     }
 }

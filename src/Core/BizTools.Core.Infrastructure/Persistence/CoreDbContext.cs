@@ -29,6 +29,12 @@ public sealed class CoreDbContext(DbContextOptions<CoreDbContext> options)
     public DbSet<McpToken> McpTokens => Set<McpToken>();
     public DbSet<McpCallLog> McpCallLogs => Set<McpCallLog>();
     public DbSet<Notification> Notifications => Set<Notification>();
+    public DbSet<McpOAuthClient> McpOAuthClients => Set<McpOAuthClient>();
+    public DbSet<McpOAuthAuthorizationCode> McpOAuthAuthorizationCodes => Set<McpOAuthAuthorizationCode>();
+    public DbSet<McpOAuthRefreshToken> McpOAuthRefreshTokens => Set<McpOAuthRefreshToken>();
+    public DbSet<AiPlatformSetting> AiPlatformSettings => Set<AiPlatformSetting>();
+    public DbSet<AiChatSession> AiChatSessions => Set<AiChatSession>();
+    public DbSet<AiChatMessage> AiChatMessages => Set<AiChatMessage>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -232,6 +238,81 @@ public sealed class CoreDbContext(DbContextOptions<CoreDbContext> options)
             b.Property(x => x.Message).HasMaxLength(1000).IsRequired();
             b.Property(x => x.LinkUrl).HasMaxLength(300);
             b.HasIndex(x => new { x.UserId, x.IsRead, x.CreatedAt });
+        });
+
+        builder.Entity<McpOAuthClient>(b =>
+        {
+            b.ToTable("mcp_oauth_clients");
+            b.HasKey(x => x.ClientId);
+            b.Property(x => x.ClientId).HasMaxLength(512);
+            b.Property(x => x.ClientName).HasMaxLength(200).IsRequired();
+            b.Property(x => x.ClientSecretHash).HasMaxLength(128);
+            b.Property(x => x.RedirectUrisJson).HasMaxLength(4000).IsRequired();
+        });
+
+        builder.Entity<McpOAuthAuthorizationCode>(b =>
+        {
+            b.ToTable("mcp_oauth_codes");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.CodeHash).HasMaxLength(128).IsRequired();
+            b.Property(x => x.ClientId).HasMaxLength(512).IsRequired();
+            b.Property(x => x.RedirectUri).HasMaxLength(1000).IsRequired();
+            b.Property(x => x.CodeChallenge).HasMaxLength(256).IsRequired();
+            b.Property(x => x.CodeChallengeMethod).HasMaxLength(16).IsRequired();
+            b.Property(x => x.Scope).HasMaxLength(256).IsRequired();
+            b.Property(x => x.Resource).HasMaxLength(512);
+            b.HasIndex(x => x.CodeHash).IsUnique();
+            b.HasIndex(x => x.ExpiresAt);
+        });
+
+        builder.Entity<McpOAuthRefreshToken>(b =>
+        {
+            b.ToTable("mcp_oauth_refresh_tokens");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.TokenHash).HasMaxLength(128).IsRequired();
+            b.Property(x => x.ClientId).HasMaxLength(512).IsRequired();
+            b.Property(x => x.ClientName).HasMaxLength(200).IsRequired();
+            b.Property(x => x.Scope).HasMaxLength(256).IsRequired();
+            b.Property(x => x.Resource).HasMaxLength(512);
+            b.HasIndex(x => x.TokenHash).IsUnique();
+            b.HasIndex(x => new { x.UserId, x.ClientId });
+        });
+
+        builder.Entity<AiPlatformSetting>(b =>
+        {
+            b.ToTable("ai_platform_settings");
+            b.HasKey(x => x.Key);
+            b.Property(x => x.Key).HasMaxLength(64);
+            b.Property(x => x.Provider).HasMaxLength(32).IsRequired();
+            b.Property(x => x.EncryptedApiKey).HasMaxLength(4000);
+            b.Property(x => x.ApiKeyLast4).HasMaxLength(16);
+            b.Property(x => x.Model).HasMaxLength(120);
+            b.Property(x => x.BaseUrl).HasMaxLength(512);
+            b.Property(x => x.UpdatedByEmail).HasMaxLength(256);
+        });
+
+        builder.Entity<AiChatSession>(b =>
+        {
+            b.ToTable("ai_chat_sessions");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Title).HasMaxLength(200).IsRequired();
+            b.HasIndex(x => new { x.UserId, x.UpdatedAt });
+        });
+
+        builder.Entity<AiChatMessage>(b =>
+        {
+            b.ToTable("ai_chat_messages");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.Role).HasMaxLength(32).IsRequired();
+            b.Property(x => x.Content).IsRequired();
+            b.Property(x => x.ToolsUsedJson).HasMaxLength(4000);
+            b.Property(x => x.Provider).HasMaxLength(32);
+            b.Property(x => x.Model).HasMaxLength(120);
+            b.HasIndex(x => new { x.SessionId, x.CreatedAt });
+            b.HasOne(x => x.Session)
+                .WithMany(s => s.Messages)
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
     }
 }

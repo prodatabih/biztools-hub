@@ -8,6 +8,7 @@ using BizTools.Core.Contracts.Modules;
 using BizTools.Core.Contracts.Partners;
 using BizTools.Core.Contracts.Platform;
 using BizTools.Core.Domain.Entities;
+using BizTools.Core.Infrastructure.Ai;
 using BizTools.Core.Infrastructure.Email;
 using BizTools.Core.Infrastructure.Persistence;
 using BizTools.Core.Infrastructure.Security;
@@ -87,6 +88,11 @@ public static class CoreServiceCollectionExtensions
 
         services.AddScoped<RegulatoryService>();
         services.AddScoped<IRegulatoryRateService>(sp => sp.GetRequiredService<RegulatoryService>());
+
+        services.AddDataProtection();
+        services.AddHttpClient();
+        services.AddSingleton<IPlatformAiClient, PlatformAiClient>();
+        services.AddScoped<AiSettingsService>();
 
         services.AddScoped<McpTokenService>();
         services.AddScoped<DashboardService>();

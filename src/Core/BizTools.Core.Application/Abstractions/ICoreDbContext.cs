@@ -24,6 +24,12 @@ public interface ICoreDbContext
     DbSet<McpToken> McpTokens { get; }
     DbSet<McpCallLog> McpCallLogs { get; }
     DbSet<Notification> Notifications { get; }
+    DbSet<McpOAuthClient> McpOAuthClients { get; }
+    DbSet<McpOAuthAuthorizationCode> McpOAuthAuthorizationCodes { get; }
+    DbSet<McpOAuthRefreshToken> McpOAuthRefreshTokens { get; }
+    DbSet<AiPlatformSetting> AiPlatformSettings { get; }
+    DbSet<AiChatSession> AiChatSessions { get; }
+    DbSet<AiChatMessage> AiChatMessages { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }

@@ -72,6 +72,7 @@ public static class McpRegistration
 
         services.AddScoped<McpToolRunner>();
         services.AddScoped<IMcpToolRunner>(sp => sp.GetRequiredService<McpToolRunner>());
+        services.AddScoped<McpOAuthService>();
 
         var mcpBuilder = services.AddMcpServer(o =>
             {

@@ -18,6 +18,7 @@ interface NavItem {
 
 const CORE_NAV_ITEMS: NavItem[] = [
   { group: 'Pregled', label: 'Komandna tabla', to: '/app', alwaysVisible: true },
+  { group: 'Pregled', label: 'AI asistent', to: '/ai-asistent', alwaysVisible: true },
   { group: 'Pregled', label: 'Pretraga', to: '/pretraga', alwaysVisible: true },
   {
     group: 'Šifarnici',
@@ -48,6 +49,12 @@ const CORE_NAV_ITEMS: NavItem[] = [
     label: 'Korisnici i uloge',
     to: '/administracija',
     permissions: [CorePermissions.AdminUsersRead, CorePermissions.AdminRolesRead]
+  },
+  {
+    group: 'Sistem',
+    label: 'AI postavke',
+    to: '/ai-postavke',
+    permissions: [CorePermissions.AdminUsersWrite]
   },
   {
     group: 'Sistem',
@@ -95,7 +102,7 @@ export function Layout({ children }: { children: ReactNode }) {
       }
     }
 
-    const all = [...CORE_NAV_ITEMS.slice(0, 2), ...moduleItems, ...CORE_NAV_ITEMS.slice(2)];
+    const all = [...CORE_NAV_ITEMS.slice(0, 3), ...moduleItems, ...CORE_NAV_ITEMS.slice(3)];
     if (import.meta.env.DEV) {
       all.push({ group: 'Podrška', label: 'Pregled dizajna', to: '/dizajn', alwaysVisible: true });
     }

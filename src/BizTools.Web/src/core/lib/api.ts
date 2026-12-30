@@ -519,5 +519,96 @@ export const coreApi = {
     apiRequest<CreatedMcpToken>('/api/v1/mcp/tokens', { method: 'POST', body: JSON.stringify({ name }) }),
   revokeMcpToken: (tokenId: string) =>
     apiRequest<void>(`/api/v1/mcp/tokens/${tokenId}`, { method: 'DELETE' }),
-  listAvailableMcpTools: () => apiRequest<AvailableMcpTool[]>('/api/v1/mcp/tools')
+  listAvailableMcpTools: () => apiRequest<AvailableMcpTool[]>('/api/v1/mcp/tools'),
+
+  // AI postavke (admin) i ugrađeni AI asistent
+  getAiSettings: () => apiRequest<AiSettingsDto>('/api/v1/admin/ai-settings'),
+  saveAiSettings: (body: SaveAiSettingsRequest) =>
+    apiRequest<AiSettingsDto>('/api/v1/admin/ai-settings', { method: 'PUT', body: JSON.stringify(body) }),
+  testAiConnection: (body: { provider: string; apiKey?: string | null; model?: string | null; baseUrl?: string | null }) =>
+    apiRequest<AiConnectionTestResult>('/api/v1/admin/ai-settings/test', { method: 'POST', body: JSON.stringify(body) }),
+
+  getAiChatStatus: (tenantId?: string | null) =>
+    apiRequest<AiChatStatusDto>(`/api/v1/ai/chat/status${tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : ''}`),
+  listAiChatSessions: () => apiRequest<AiChatSessionSummary[]>('/api/v1/ai/chat/sessions'),
+  createAiChatSession: (body: { tenantId?: string | null; title?: string | null }) =>
+    apiRequest<AiChatSessionDetail>('/api/v1/ai/chat/sessions', { method: 'POST', body: JSON.stringify(body) }),
+  getAiChatSession: (sessionId: string) =>
+    apiRequest<AiChatSessionDetail>(`/api/v1/ai/chat/sessions/${sessionId}`),
+  sendAiChatMessage: (sessionId: string, body: { content: string; tenantId?: string | null }) =>
+    apiRequest<AiChatMessage>(`/api/v1/ai/chat/sessions/${sessionId}/messages`, {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
+  deleteAiChatSession: (sessionId: string) =>
+    apiRequest<void>(`/api/v1/ai/chat/sessions/${sessionId}`, { method: 'DELETE' })
 };
+
+export interface AiSettingsDto {
+  provider: string;
+  model: string;
+  baseUrl?: string | null;
+  hasSavedApiKey: boolean;
+  apiKeyMasked?: string | null;
+  isChatEnabled: boolean;
+  dailyMessageLimitPerUser: number;
+  effectiveSource: string;
+  isEffectiveConfigured: boolean;
+  updatedAt?: string | null;
+  updatedByEmail?: string | null;
+}
+
+export interface SaveAiSettingsRequest {
+  provider: string;
+  apiKey?: string | null;
+  clearApiKey: boolean;
+  model?: string | null;
+  baseUrl?: string | null;
+  isChatEnabled: boolean;
+  dailyMessageLimitPerUser: number;
+}
+
+export interface AiConnectionTestResult {
+  ok: boolean;
+  provider: string;
+  model: string;
+  message: string;
+}
+
+export interface AiChatStatusDto {
+  isConfigured: boolean;
+  isChatEnabled: boolean;
+  provider: string;
+  model: string;
+  dailyLimit: number;
+  usedToday: number;
+  availableReadToolsCount: number;
+}
+
+export interface AiChatSessionSummary {
+  id: string;
+  tenantId?: string | null;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+}
+
+export interface AiChatMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  content: string;
+  toolsUsed: string[];
+  provider?: string | null;
+  model?: string | null;
+  createdAt: string;
+}
+
+export interface AiChatSessionDetail {
+  id: string;
+  tenantId?: string | null;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: AiChatMessage[];
+}

@@ -144,8 +144,14 @@ export function McpAccessPage() {
     }
   };
 
+  const mcpUrl = `${origin}/mcp`;
+
+  const geminiCliCmd = createdToken
+    ? `gemini mcp add --transport http biztools ${mcpUrl} --header "Authorization: Bearer ${createdToken.plaintextToken}"`
+    : '';
+
   const claudeCodeCmd = createdToken
-    ? `claude mcp add --scope user --transport http biztools ${origin}/mcp --header "Authorization: Bearer ${createdToken.plaintextToken}"`
+    ? `claude mcp add --scope user --transport http biztools ${mcpUrl} --header "Authorization: Bearer ${createdToken.plaintextToken}"`
     : '';
 
   const claudeDesktopJson = createdToken
@@ -154,7 +160,7 @@ export function McpAccessPage() {
           mcpServers: {
             biztools: {
               command: 'npx',
-              args: ['-y', 'mcp-remote', `${origin}/mcp`, '--header', 'Authorization:${BIZTOOLS_AUTH}'],
+              args: ['-y', 'mcp-remote', mcpUrl, '--header', 'Authorization:${BIZTOOLS_AUTH}'],
               env: {
                 BIZTOOLS_AUTH: `Bearer ${createdToken.plaintextToken}`
               }
@@ -168,17 +174,67 @@ export function McpAccessPage() {
 
   return (
     <div className="space-y-4">
-      <Notice tone="accent" title="Jedinstveni MCP pristup za cijelu platformu">
-        AI klijent (Claude, ChatGPT, Gemini) ima tačno ista prava i RLS izolaciju firmi kao i vi u aplikaciji — ni manje ni više.
-        Prije svake izmjene ili brisanja chat je obavezan zatražiti vašu izričitu potvrdu. Imajte na umu da sadržaj razgovora odlazi odabranom AI klijentu.
-      </Notice>
+      <Card>
+        <CardHeader
+          title="Povezivanje bez instalacije (web i mobitel — Gemini, Claude, ChatGPT)"
+          description="Dodajte ovu jednu adresu u svoj AI chat, prijavite se BizTools nalogom i koristite ga sa svakog uređaja."
+          actions={
+            <Button variant="primary" onClick={() => void copyText('mcp-url', mcpUrl)}>
+              {copied === 'mcp-url' ? '✓ Kopirano' : 'Kopiraj MCP adresu'}
+            </Button>
+          }
+        />
+        <div className="space-y-3 p-4 text-sm text-ink-soft">
+          <pre className="overflow-x-auto rounded border border-rule bg-surface-2 p-2.5 font-mono text-xs text-ink">
+            {mcpUrl}
+          </pre>
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+            <div className="rounded border border-rule bg-surface p-3">
+              <div className="text-xs font-semibold text-ink">Google Gemini (web i mobitel)</div>
+              <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-xs">
+                <li>
+                  Otvorite <strong className="text-ink">gemini.google.com</strong> →{' '}
+                  <em>Customize → Connectors → + Custom</em> (ili <em>Settings → Connected Apps → Add a custom app</em>,
+                  odnosno <span className="font-mono">gemini.google.com/devmode</span>).
+                </li>
+                <li>Zalijepite adresu iznad, ostavite Client ID/Secret prazno i kliknite <em>Next</em>.</li>
+                <li>Prijavite se BizTools nalogom i odobrite pristup. Zatim u chatu (i na mobitelu) kucajte <span className="font-mono">@BizTools</span>.</li>
+              </ol>
+            </div>
+            <div className="rounded border border-rule bg-surface p-3">
+              <div className="text-xs font-semibold text-ink">Claude (web i mobitel)</div>
+              <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-xs">
+                <li>
+                  Otvorite <strong className="text-ink">claude.ai</strong> → <em>Settings → Connectors → Add custom connector</em>.
+                </li>
+                <li>Zalijepite adresu iznad i kliknite <em>Add</em>.</li>
+                <li>Prijavite se BizTools nalogom i odobrite pristup.</li>
+              </ol>
+            </div>
+            <div className="rounded border border-rule bg-surface p-3">
+              <div className="text-xs font-semibold text-ink">ChatGPT (web i mobitel)</div>
+              <ol className="mt-1.5 list-decimal space-y-1 pl-4 text-xs">
+                <li>
+                  Otvorite <strong className="text-ink">chatgpt.com</strong> → <em>Settings → Apps &amp; Connectors → Add custom MCP server</em>.
+                </li>
+                <li>Zalijepite adresu iznad, odaberite <em>OAuth</em> i sačuvajte.</li>
+                <li>Prijavite se BizTools nalogom i odobrite pristup.</li>
+              </ol>
+            </div>
+          </div>
+          <p className="text-xs text-ink-faint">
+            AI klijent ima ista prava i izolaciju firmi kao vaš korisnički nalog. Aktivne OAuth veze prikazuju se ispod
+            u listi tokena i možete ih opozvati jednim klikom.
+          </p>
+        </div>
+      </Card>
 
       {errorMsg && <Notice tone="bad">{errorMsg}</Notice>}
 
       {createdToken && (
         <Card>
           <CardHeader
-            title="Novi MCP token — sačuvajte ga sada (prikazuje se samo jednom)"
+            title="Novi lični token — sačuvajte ga sada (prikazuje se samo jednom)"
             description={`Naziv: ${createdToken.token.name} · Važi do ${formatDateTime(createdToken.token.expiresAt)}`}
             actions={
               <Button variant="ghost" onClick={() => setCreatedToken(null)}>
@@ -196,6 +252,18 @@ export function McpAccessPage() {
               </div>
               <pre className="overflow-x-auto rounded border border-rule bg-surface-2 p-2.5 font-mono text-xs text-ink">
                 {createdToken.plaintextToken}
+              </pre>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-ink-soft">Gemini CLI naredba</span>
+                <Button variant="secondary" onClick={() => void copyText('gemini-cli', geminiCliCmd)}>
+                  {copied === 'gemini-cli' ? '✓ Kopirano' : 'Kopiraj'}
+                </Button>
+              </div>
+              <pre className="overflow-x-auto rounded border border-rule bg-surface-2 p-2.5 font-mono text-xs text-ink">
+                {geminiCliCmd}
               </pre>
             </div>
 

@@ -171,6 +171,7 @@ public sealed class McpTokenService(
     IAuditWriter audit)
 {
     public const string TokenPrefixMarker = "bt_mcp_";
+    public const string OAuthTokenPrefixMarker = "bt_oauth_";
     public const int MaxActiveTokensPerUser = 10;
     public const int TokenLifetimeDays = 90;
 
@@ -206,13 +207,16 @@ public sealed class McpTokenService(
 
         var now = DateTimeOffset.UtcNow;
         var activeCount = await db.McpTokens.CountAsync(
-            t => t.UserId == currentUser.UserId.Value && t.RevokedAt == null && t.ExpiresAt > now, ct);
+            t => t.UserId == currentUser.UserId.Value
+                 && t.RevokedAt == null
+                 && t.ExpiresAt > now
+                 && !t.TokenPrefix.StartsWith(OAuthTokenPrefixMarker), ct);
 
         if (activeCount >= MaxActiveTokensPerUser)
         {
             throw DomainException.PreconditionFailed(
                 "mcp.max_tokens_reached",
-                $"Možete imati najviše {MaxActiveTokensPerUser} aktivnih MCP tokena. Opozovite neki postojeći token prije kreiranja novog.");
+                $"Možete imati najviše {MaxActiveTokensPerUser} aktivnih ličnih MCP tokena. Opozovite neki postojeći token prije kreiranja novog.");
         }
 
         var randomBytes = RandomNumberGenerator.GetBytes(32); // 256 bita
