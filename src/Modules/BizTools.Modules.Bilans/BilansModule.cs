@@ -1,3 +1,4 @@
+using BizTools.Core.Contracts.Events;
 using BizTools.Core.Contracts.Integration;
 using BizTools.Core.Contracts.Modules;
 using BizTools.Modules.Bilans.Application.Abstractions;
@@ -91,9 +92,16 @@ public sealed class BilansModule : IBizToolsModule
         services.AddScoped<ControllingService>();
         services.AddScoped<BudgetAndForecastService>();
 
-        // Platformski provajderi (Dashboard i globalna pretraga)
+        // Platformski provajderi (Dashboard, globalna pretraga i otvorene stavke za druge module)
         services.AddScoped<IDashboardWidgetProvider, BilansDashboardWidgetProvider>();
         services.AddScoped<ISearchProvider, BilansSearchProvider>();
+        services.AddScoped<IOpenItemsProvider, BilansOpenItemsProvider>();
+
+        // Event Bus handleri za in-app i e-mail obavještenja i podsjetnike
+        services.AddScoped<IDomainEventHandler<TrialBalanceImportedEvent>, TrialBalanceImportedNotificationHandler>();
+        services.AddScoped<IDomainEventHandler<AnomalyDetectedEvent>, AnomalyDetectedNotificationHandler>();
+        services.AddScoped<IDomainEventHandler<FiscalPeriodLockedEvent>, FiscalPeriodLockedNotificationHandler>();
+        services.AddScoped<IDomainEventHandler<LedgerImportedEvent>, LedgerImportedNotificationHandler>();
     }
 
     public async Task MigrateAndSeedAsync(IServiceProvider serviceProvider, CancellationToken cancellationToken = default)

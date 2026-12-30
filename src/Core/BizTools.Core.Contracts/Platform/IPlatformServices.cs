@@ -101,6 +101,16 @@ public interface INotificationWriter
         Guid? tenantId = null,
         string? linkUrl = null,
         CancellationToken ct = default);
+
+    Task NotifyTenantAsync(
+        Guid tenantId,
+        string moduleKey,
+        string title,
+        string message,
+        NotificationSeverity severity = NotificationSeverity.Info,
+        string? linkUrl = null,
+        bool sendEmail = false,
+        CancellationToken ct = default);
 }
 
 /// <summary>

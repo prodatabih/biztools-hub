@@ -148,7 +148,9 @@ public sealed class AuditService(
 
 public sealed class NotificationService(
     ICoreDbContext db,
-    ICurrentUser currentUser) : INotificationWriter
+    ICurrentUser currentUser,
+    IEmailSender emailSender,
+    Microsoft.Extensions.Logging.ILogger<NotificationService> logger) : INotificationWriter
 {
     public async Task NotifyUserAsync(
         Guid userId,
@@ -174,6 +176,111 @@ public sealed class NotificationService(
         });
 
         await db.SaveChangesAsync(ct);
+    }
+
+    public async Task NotifyTenantAsync(
+        Guid tenantId,
+        string moduleKey,
+        string title,
+        string message,
+        NotificationSeverity severity = NotificationSeverity.Info,
+        string? linkUrl = null,
+        bool sendEmail = false,
+        CancellationToken ct = default)
+    {
+        var normalizedModule = string.IsNullOrWhiteSpace(moduleKey) ? "core" : moduleKey.Trim().ToLowerInvariant();
+        var cleanTitle = title.Trim();
+        var cleanMessage = message.Trim();
+        var cleanLink = string.IsNullOrWhiteSpace(linkUrl) ? null : linkUrl.Trim();
+
+        // Pronađi sve aktivne korisnike dodijeljene ovoj firmi
+        var recipientIds = await db.UserTenantAccesses
+            .AsNoTracking()
+            .Where(a => a.TenantId == tenantId)
+            .Select(a => a.UserId)
+            .Distinct()
+            .ToListAsync(ct);
+
+        if (currentUser.UserId.HasValue && !recipientIds.Contains(currentUser.UserId.Value))
+        {
+            recipientIds.Add(currentUser.UserId.Value);
+        }
+
+        if (recipientIds.Count == 0)
+            return;
+
+        var recipients = await db.Users
+            .AsNoTracking()
+            .Where(u => recipientIds.Contains(u.Id) && u.IsActive)
+            .Select(u => new { u.Id, u.Email, u.FullName, u.EmailNotificationsEnabled })
+            .ToListAsync(ct);
+
+        if (recipients.Count == 0)
+            return;
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var r in recipients)
+        {
+            db.Notifications.Add(new Notification
+            {
+                UserId = r.Id,
+                TenantId = tenantId,
+                ModuleKey = normalizedModule,
+                Title = cleanTitle,
+                Message = cleanMessage,
+                Severity = severity,
+                LinkUrl = cleanLink,
+                IsRead = false,
+                CreatedAt = now
+            });
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        if (!sendEmail)
+            return;
+
+        var tenantName = await db.Tenants
+            .AsNoTracking()
+            .Where(t => t.Id == tenantId)
+            .Select(t => t.Name)
+            .FirstOrDefaultAsync(ct);
+
+        var subject = string.IsNullOrWhiteSpace(tenantName)
+            ? $"[BizTools OS] {cleanTitle}"
+            : $"[BizTools OS · {tenantName}] {cleanTitle}";
+
+        var encodedTitle = System.Net.WebUtility.HtmlEncode(cleanTitle);
+        var encodedMessage = System.Net.WebUtility.HtmlEncode(cleanMessage);
+        var encodedTenant = string.IsNullOrWhiteSpace(tenantName) ? string.Empty : $"<p><strong>Firma:</strong> {System.Net.WebUtility.HtmlEncode(tenantName)}</p>";
+        var htmlBody = $"""
+            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; color: #1f2937; line-height: 1.5;">
+              <h2 style="margin: 0 0 12px 0; font-size: 18px;">{encodedTitle}</h2>
+              {encodedTenant}
+              <p>{encodedMessage}</p>
+              <p style="margin-top: 20px; font-size: 12px; color: #6b7280;">Ova poruka je automatski generisana iz BizTools OS platforme.</p>
+            </div>
+            """;
+
+        foreach (var r in recipients)
+        {
+            if (!r.EmailNotificationsEnabled || string.IsNullOrWhiteSpace(r.Email))
+                continue;
+
+            try
+            {
+                await emailSender.SendAsync(r.Email, subject, htmlBody, ct);
+            }
+            catch (Exception ex)
+            {
+                Microsoft.Extensions.Logging.LoggerExtensions.LogWarning(
+                    logger,
+                    ex,
+                    "Slanje e-mail obavještenja za korisnika {UserId} ({Email}) nije uspjelo.",
+                    r.Id,
+                    r.Email);
+            }
+        }
     }
 
     public async Task<IReadOnlyList<NotificationDto>> ListMineAsync(bool unreadOnly = false, int limit = 100, CancellationToken ct = default)

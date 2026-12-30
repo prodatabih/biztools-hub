@@ -1,3 +1,4 @@
+using BizTools.Core.Contracts.Events;
 using BizTools.Core.Contracts.Integration;
 using BizTools.Core.Contracts.Modules;
 using BizTools.Modules.Kamate.Application.Services;
@@ -54,6 +55,10 @@ public sealed class KamateModule : IBizToolsModule
         services.AddScoped<ILoanScheduleProvider>(sp => sp.GetRequiredService<LoanPlanService>());
         services.AddScoped<IDashboardWidgetProvider, KamateDashboardWidgetProvider>();
         services.AddScoped<ISearchProvider, KamateSearchProvider>();
+
+        // Event Bus handleri za in-app i e-mail obavještenja
+        services.AddScoped<IDomainEventHandler<InterestCaseCalculatedEvent>, InterestCaseCalculatedNotificationHandler>();
+        services.AddScoped<IDomainEventHandler<LoanPlanSavedEvent>, LoanPlanSavedNotificationHandler>();
     }
 
     public async Task MigrateAndSeedAsync(IServiceProvider serviceProvider, CancellationToken cancellationToken = default)

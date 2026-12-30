@@ -18,16 +18,18 @@
 - **Rola aplikacije:** `biztools_app` (non-superuser).
 
 ## 3. API rute (`/api/v1/bilans/*`, `[RequiresModule("bilans")]`)
-- `periods`, `policies`, `trial-balance`, `mappings`, `reports`, `ledger`, `import-templates`, `analytics`, `management`, `budgets`, `controlling`.
+- `periods`, `policies`, `trial-balance`, `mappings`, `reports`, `ledger`, `import-templates`, `analytics`, `management`, `budgets` (uključujući `GET /api/v1/bilans/budgets/loan-obligations` i `POST /api/v1/bilans/budgets/{id}/import-loan-obligations`), `controlling`.
 
 ## 4. MCP paritet (alati, promptovi i resursi na `/mcp`)
-- 11 grupa alata (`McpPeriodTools`, `McpPolicyTools`, `McpTrialBalanceTools`, `McpMappingTools`, `McpReportTools`, `McpLedgerTools`, `McpImportTemplateTools`, `McpAnalyticsTools`, `McpManagementTools`, `McpBudgetTools`, `McpControllingTools`) sa `[RequiresModule("bilans")]`, `[McpMirrors]` i identičnim permisijama.
+- 11 grupa alata (`McpPeriodTools`, `McpPolicyTools`, `McpTrialBalanceTools`, `McpMappingTools`, `McpReportTools`, `McpLedgerTools`, `McpImportTemplateTools`, `McpAnalyticsTools`, `McpManagementTools`, `McpBudgetTools` uključujući `budzet_kreditne_obaveze` i `budzet_uvezi_kreditne_obaveze`, `McpControllingTools`) sa `[RequiresModule("bilans")]`, `[McpMirrors]` i identičnim permisijama.
 - Stručni promptovi (`BilansMcpPrompts`): `mjesecni_cfo_izvjestaj`, `godisnje_biljeske`, `analiza_rizika_potrazivanja`.
 - Resursi (`BilansMcpResources`): `firma://{firmaId}/politika/{godina}`, `firma://{firmaId}/izvjestaji/{periodId}/sazetak`.
 
-## 5. Platformski doprinos i događaji
-- **Događaji (`IEventBus`):** `TrialBalanceImportedEvent`, `LedgerImportedEvent`, `FiscalPeriodLockedEvent`, `AnomalyDetectedEvent`.
-- **Dashboard i pretraga:** `BilansDashboardWidgetProvider` (Executive KPI semafor + otvorene anomalije), `BilansSearchProvider` (fiskalni periodi, sačuvane analize, budžeti).
+## 5. Platformski doprinos, međumodulska integracija i događaji
+- **Izlaže `IOpenItemsProvider` (`BilansOpenItemsProvider`):** iz uvezenih analitičkih kartica kupaca/dobavljača (`LedgerEntry`, konta `21*`/`20*` za potraživanja i `43*` za obaveze) izlaže standardizovane račune i uplate sa stabilnim `SourceDocumentId` za druge module (npr. *Kamatni list*) bez direktne projektne reference.
+- **Opciono konzumira `IEnumerable<ILoanScheduleProvider>` (`BudgetAndForecastService`):** u budžetiranju i projekciji novčanih tokova (`/bilans/budzet`) prikazuje mjesečne obaveze rata, kamata i naknada iz aktivnih kreditnih planova firme i omogućava idempotentan upis u kategoriju `FIN_EXPENSE` (graceful degradation kada modul *Kamate* nije uključen za firmu).
+- **Događaji (`IEventBus`) i obavještenja (`BilansNotificationHandlers`):** `TrialBalanceImportedEvent` (upozorenje na neuravnotežen bruto bilans + e-mail, podsjetnik na zaključavanje perioda i automatska detekcija kritičnih anomalija), `AnomalyDetectedEvent` (kritično in-app + e-mail obavještenje), `FiscalPeriodLockedEvent`, `LedgerImportedEvent`.
+- **Dashboard i pretraga:** `BilansDashboardWidgetProvider` (Executive KPI semafor, otvorene anomalije i podsjetnik za nezaključane prošle periode), `BilansSearchProvider` (fiskalni periodi, sačuvane analize, budžeti).
 
 ## 6. Frontend rute (`src/BizTools.Web/src/modules/bilans/`)
 - `/bilans/kontroling`, `/bilans/mjesecni`, `/bilans/izvjestaji`, `/bilans/budzet`, `/bilans/dimenzije`, `/bilans/analitika`, `/bilans/bruto-bilans`, `/bilans/kartice`, `/bilans/mapiranja`, `/bilans/politika`, `/bilans/periodi`.

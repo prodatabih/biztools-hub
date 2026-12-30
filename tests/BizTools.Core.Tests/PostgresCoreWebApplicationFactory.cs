@@ -46,19 +46,22 @@ public sealed class PostgresCoreWebApplicationFactory : WebApplicationFactory<Pr
                 ["ConnectionStrings:MigrationConnection"] = AdminConnectionString,
                 ["Seed:AdminEmail"] = "admin@biztools.ba",
                 ["Seed:AdminPassword"] = "AdminTest123!",
-                ["Startup:SkipMigrationAndSeed"] = "false"
+                ["Startup:SkipMigrationAndSeed"] = "false",
+                ["Ai:Provider"] = "Mock"
             });
         });
     }
 
     public async Task InitializeAsync()
     {
-        await using var conn = new NpgsqlConnection(_adminBaseConn);
+        var ddlConn = new NpgsqlConnectionStringBuilder(_adminBaseConn) { Pooling = false, CommandTimeout = 60 }.ConnectionString;
+        await using var conn = new NpgsqlConnection(ddlConn);
         await conn.OpenAsync();
 
         // Osiguraj non-superuser ulogu biztools_app (bitno za GitHub Actions CI gdje init.sql nije montiran)
         await using (var roleCmd = conn.CreateCommand())
         {
+            roleCmd.CommandTimeout = 60;
             roleCmd.CommandText = """
                 DO $$
                 BEGIN
@@ -73,6 +76,7 @@ public sealed class PostgresCoreWebApplicationFactory : WebApplicationFactory<Pr
 
         await using (var dbCmd = conn.CreateCommand())
         {
+            dbCmd.CommandTimeout = 60;
             dbCmd.CommandText = $"CREATE DATABASE \"{_testDbName}\" OWNER biztools_admin;";
             await dbCmd.ExecuteNonQueryAsync();
         }

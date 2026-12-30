@@ -181,4 +181,26 @@ public sealed class McpBudgetTools(IMcpToolRunner runner, BudgetAndForecastServi
             await budgets.DeleteScenarioAsync(scenarioId, ct);
             return new { obrisano = true, scenarioId };
         }, ct);
+
+    [McpMirrors(typeof(BudgetsController), nameof(BudgetsController.GetLoanObligations))]
+    [HasPermission(BilansPermissions.ControllingAssignedRead)]
+    [McpServerTool(Name = "budzet_kreditne_obaveze", ReadOnly = true, Title = "Projektovane kreditne obaveze iz Planera kredita")]
+    [Description("Povlači mjesečne projektovane obaveze glavnice, kamate i naknada iz aktivnih kredita firme za zadanu fiskalnu godinu (graceful degradation ako modul Kamate nije uključen).")]
+    public Task<string> BudzetKreditneObaveze(
+        [Description("Id firme (GUID).")] Guid firmaId,
+        [Description("Fiskalna godina (npr. 2026).")] int godina,
+        CancellationToken ct = default) =>
+        runner.RunAsync("budzet_kreditne_obaveze", new { firmaId, godina },
+            () => budgets.GetLoanObligationsPreviewAsync(firmaId, godina, ct), ct);
+
+    [McpMirrors(typeof(BudgetsController), nameof(BudgetsController.ImportLoanObligations))]
+    [HasPermission(BilansPermissions.BudgetsAssignedWrite)]
+    [McpServerTool(Name = "budzet_uvezi_kreditne_obaveze", ReadOnly = false, Title = "Uvezi kreditne kamate u budžet")]
+    [Description("Idempotentno upisuje projektovane mjesečne troškove kamata (i opciono naknada) iz aktivnih kredita u nacrt verzije budžeta (kategorija FIN_EXPENSE). Prije poziva pokaži korisniku godišnji iznos i traži izričitu potvrdu.")]
+    public Task<string> BudzetUveziKreditneObaveze(
+        [Description("Id verzije budžeta (GUID).")] Guid budgetVersionId,
+        [Description("Uključi i naknade za vođenje/obradu kredita u finansijske rashode.")] bool ukljuciNaknade = true,
+        CancellationToken ct = default) =>
+        runner.RunAsync("budzet_uvezi_kreditne_obaveze", new { budgetVersionId, ukljuciNaknade },
+            () => budgets.ImportLoanObligationsIntoBudgetAsync(budgetVersionId, ukljuciNaknade, ct), ct);
 }

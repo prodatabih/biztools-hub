@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
-import { coreApi } from '../lib/api';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { coreApi, type NotificationSeverity } from '../lib/api';
 import { useTenant } from '../lib/tenant';
+import { formatDateTime } from '../lib/format';
 import {
   Badge,
   Button,
@@ -24,18 +25,47 @@ function toTone(raw: string): SemanticTone {
   return 'neutral';
 }
 
+function severityToTone(severity: NotificationSeverity): SemanticTone {
+  if (severity === 'Error') return 'bad';
+  if (severity === 'Warning') return 'warn';
+  if (severity === 'Success') return 'good';
+  return 'accent';
+}
+
+function severityLabel(severity: NotificationSeverity): string {
+  if (severity === 'Error') return 'Kritično';
+  if (severity === 'Warning') return 'Upozorenje';
+  if (severity === 'Success') return 'Završeno';
+  return 'Obavijest';
+}
+
 export function DashboardPage() {
   const { activeTenantId } = useTenant();
+  const queryClient = useQueryClient();
 
   const query = useQuery({
     queryKey: ['core', 'dashboard', activeTenantId],
     queryFn: () => coreApi.dashboard(activeTenantId ?? undefined)
   });
 
+  const notificationsQuery = useQuery({
+    queryKey: ['core', 'notifications'],
+    queryFn: () => coreApi.listNotifications(false, 10)
+  });
+
+  const markReadMutation = useMutation({
+    mutationFn: (id: string) => coreApi.markNotificationRead(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['core', 'notifications'] });
+      void queryClient.invalidateQueries({ queryKey: ['core', 'dashboard', activeTenantId] });
+    }
+  });
+
   if (query.isLoading) return <Spinner />;
   if (query.isError) return <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />;
 
   const data = query.data!;
+  const notifications = notificationsQuery.data ?? [];
 
   return (
     <div className="space-y-4">
@@ -129,6 +159,57 @@ export function DashboardPage() {
                     </Link>
                   </div>
                 )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      {/* Obavještenja i podsjetnici (Event Bus) */}
+      <Card>
+        <CardHeader
+          title="Obavještenja i podsjetnici"
+          description="Automatska upozorenja iz aktivnih modula (anomalije u bilansu, zaključavanje perioda, obračuni kamata)."
+        />
+        {notificationsQuery.isLoading ? (
+          <Spinner />
+        ) : notifications.length === 0 ? (
+          <EmptyState
+            title="Nema novih obavještenja"
+            description="Kada moduli detektuju anomalije, zaključaju period ili izvrše novi obračun, obavještenja će se pojaviti ovdje."
+          />
+        ) : (
+          <div className="divide-y divide-rule">
+            {notifications.map((n) => (
+              <div
+                key={n.id}
+                className={`flex flex-wrap items-start justify-between gap-3 px-4 py-3 ${n.isRead ? '' : 'bg-accent-wash'}`}
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone={severityToTone(n.severity)}>{severityLabel(n.severity)}</Badge>
+                    <Badge tone="neutral">{n.moduleKey}</Badge>
+                    <span className="text-sm font-semibold text-ink">{n.title}</span>
+                    <span className="text-xs text-ink-faint tabular">{formatDateTime(n.createdAt)}</span>
+                  </div>
+                  <p className="text-xs text-ink-soft">{n.message}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {n.linkUrl && (
+                    <Link to={n.linkUrl} className="text-xs font-medium text-accent hover:text-accent-ink">
+                      Otvori →
+                    </Link>
+                  )}
+                  {!n.isRead && (
+                    <Button
+                      variant="ghost"
+                      disabled={markReadMutation.isPending}
+                      onClick={() => markReadMutation.mutate(n.id)}
+                    >
+                      Označi pročitano
+                    </Button>
+                  )}
+                </div>
               </div>
             ))}
           </div>

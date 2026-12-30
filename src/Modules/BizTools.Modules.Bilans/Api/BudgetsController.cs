@@ -156,4 +156,20 @@ public sealed class BudgetsController(BudgetAndForecastService budgets) : Contro
         await budgets.DeleteScenarioAsync(scenarioId, ct);
         return NoContent();
     }
+
+    [HttpGet("loan-obligations")]
+    [HasPermission(BilansPermissions.ControllingAssignedRead)]
+    public async Task<ActionResult<LoanObligationsProjectionResultDto>> GetLoanObligations(
+        [FromQuery] Guid tenantId,
+        [FromQuery] int fiscalYear,
+        CancellationToken ct = default) =>
+        Ok(await budgets.GetLoanObligationsPreviewAsync(tenantId, fiscalYear, ct));
+
+    [HttpPost("{budgetVersionId:guid}/import-loan-obligations")]
+    [HasPermission(BilansPermissions.BudgetsAssignedWrite)]
+    public async Task<ActionResult<BudgetVersionDetailDto>> ImportLoanObligations(
+        Guid budgetVersionId,
+        [FromQuery] bool includeFees = true,
+        CancellationToken ct = default) =>
+        Ok(await budgets.ImportLoanObligationsIntoBudgetAsync(budgetVersionId, includeFees, ct));
 }

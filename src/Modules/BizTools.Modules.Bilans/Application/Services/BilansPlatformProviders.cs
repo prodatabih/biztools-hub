@@ -30,6 +30,11 @@ public sealed class BilansDashboardWidgetProvider(
         {
             var periodCount = await db.FiscalPeriods.AsNoTracking().CountAsync(p => p.TenantId == tenantId, ct);
             var snapshotCount = await db.ReportSnapshots.AsNoTracking().CountAsync(s => s.TenantId == tenantId, ct);
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var openPastPeriods = await db.FiscalPeriods.AsNoTracking()
+                .CountAsync(p => p.TenantId == tenantId
+                    && p.Status == FiscalPeriodStatus.Open
+                    && (p.Year < today.Year || (p.Year == today.Year && p.Month < today.Month)), ct);
 
             var metrics = new List<DashboardWidgetMetricDto>
             {
@@ -37,9 +42,16 @@ public sealed class BilansDashboardWidgetProvider(
                 new("Snimci izvještaja", snapshotCount.ToString(), snapshotCount > 0 ? "good" : "neutral")
             };
 
+            if (openPastPeriods > 0)
+            {
+                metrics.Add(new("Nezaključani prošli periodi", openPastPeriods.ToString(), "warn"));
+            }
+
             string subtitle = latestPeriod is null
                 ? "Otvorite fiskalni period i uvezite bruto bilans"
-                : $"Posljednji period: {latestPeriod.DisplayLabel}";
+                : openPastPeriods > 0
+                    ? $"Posljednji period: {latestPeriod.DisplayLabel} · {openPastPeriods} prošlih perioda čeka zaključavanje"
+                    : $"Posljednji period: {latestPeriod.DisplayLabel}";
 
             if (latestPeriod is not null && currentUser.HasPermission(BilansPermissions.ControllingAssignedRead))
             {

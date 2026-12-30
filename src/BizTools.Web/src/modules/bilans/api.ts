@@ -1144,3 +1144,42 @@ export interface DimensionPnlMatrix {
   columns: DimensionColumnPnl[];
   allocations: OverheadAllocationDetail[];
 }
+
+export interface LoanObligationsMonthlySummary {
+  month: number;
+  principalPayment: number;
+  interestExpense: number;
+  feesExpense: number;
+  totalCashOutflow: number;
+}
+
+export interface LoanScheduleProjectionItem {
+  loanPlanId: string;
+  loanName: string;
+  bankName: string;
+  currency: string;
+  months: {
+    year: number;
+    month: number;
+    principalPayment: number;
+    interestExpense: number;
+    feesExpense: number;
+    totalCashOutflow: number;
+    endingBalance: number;
+  }[];
+}
+
+export interface LoanObligationsProjectionResult {
+  tenantId: string;
+  fiscalYear: number;
+  currency: string;
+  hasActiveProvider: boolean;
+  activeProviderModules: string[];
+  loans: LoanScheduleProjectionItem[];
+  monthlyTotals: LoanObligationsMonthlySummary[];
+  annualPrincipalTotal: number;
+  annualInterestTotal: number;
+  annualFeesTotal: number;
+  annualTotalCashOutflow: number;
+}
+

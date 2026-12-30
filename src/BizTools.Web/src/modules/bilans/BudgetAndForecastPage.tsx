@@ -8,6 +8,7 @@ import {
   CurrentUser,
   fileToBase64,
   FiscalPeriodItem,
+  LoanObligationsProjectionResult,
   RollingForecastResult,
   TenantItem,
   VarianceAnalysisResult,
@@ -274,6 +275,38 @@ export function BudgetAndForecastPage({ user }: { user: CurrentUser }) {
     },
   });
 
+  const [includeLoanFees, setIncludeLoanFees] = useState(true);
+
+  const loanObligationsQuery = useQuery({
+    queryKey: ['budget-loan-obligations', tenantId, fiscalYear],
+    enabled: Boolean(tenantId && tab === 'budgets'),
+    queryFn: () =>
+      apiFetch<LoanObligationsProjectionResult>(
+        `/api/v1/bilans/budgets/loan-obligations?tenantId=${tenantId}&fiscalYear=${fiscalYear}`,
+      ),
+  });
+
+  const importLoanObligationsMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<BudgetVersionDetail>(
+        `/api/v1/bilans/budgets/${selectedBudgetId}/import-loan-obligations?includeFees=${includeLoanFees}`,
+        { method: 'POST' },
+      ),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['budget-detail', selectedBudgetId] });
+      qc.invalidateQueries({ queryKey: ['budgets', tenantId, fiscalYear] });
+      setNotice({
+        tone: 'good',
+        text: '✓ Kreditne obaveze (kamate i naknade) iz Planera kredita su upisane u budžet pod FIN_EXPENSE.',
+      });
+    },
+    onError: (err) =>
+      setNotice({
+        tone: 'bad',
+        text: err instanceof ApiError ? err.message : 'Preuzimanje kreditnih obaveza u budžet nije uspjelo.',
+      }),
+  });
+
   const approveBudgetMutation = useMutation({
     mutationFn: () => apiFetch<BudgetVersionDetail>(`/api/v1/bilans/budgets/${selectedBudgetId}/approve`, { method: 'POST' }),
     onSuccess: () => {
@@ -389,7 +422,8 @@ export function BudgetAndForecastPage({ user }: { user: CurrentUser }) {
       </div>
 
       {tab === 'budgets' ? (
-        !selectedBudgetId ? (
+        <>
+        {!selectedBudgetId ? (
           <Card>
             <EmptyState
               title={`Nema budžeta za ${fiscalYear}. godinu`}
@@ -525,7 +559,66 @@ export function BudgetAndForecastPage({ user }: { user: CurrentUser }) {
               </Table>
             )}
           </Card>
-        ) : null
+        ) : null}
+
+        {loanObligationsQuery.data?.hasActiveProvider && (
+          <Card className="mt-4">
+            <CardHeader
+              title={`Kreditne obaveze iz Planera kredita (${fiscalYear}.)`}
+              description={
+                loanObligationsQuery.data.loans.length > 0
+                  ? `Pronađeno ${loanObligationsQuery.data.loans.length} aktivnih kreditnih planova. Ukupni godišnji odliv: ${formatDecimal(loanObligationsQuery.data.annualTotalCashOutflow)} ${loanObligationsQuery.data.currency} (glavnica ${formatDecimal(loanObligationsQuery.data.annualPrincipalTotal)}, kamate ${formatDecimal(loanObligationsQuery.data.annualInterestTotal)}, naknade ${formatDecimal(loanObligationsQuery.data.annualFeesTotal)}).`
+                  : 'Modul Planer kredita je aktivan, ali firma trenutno nema aktivnih kreditnih planova sa obavezama u odabranoj godini.'
+              }
+              actions={
+                canWriteBudget &&
+                selectedBudgetId &&
+                detail?.status !== 'Approved' &&
+                loanObligationsQuery.data.loans.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Checkbox
+                      label="Uključi naknade u FIN_EXPENSE"
+                      checked={includeLoanFees}
+                      onChange={setIncludeLoanFees}
+                    />
+                    <Button
+                      variant="primary"
+                      disabled={importLoanObligationsMutation.isPending}
+                      onClick={() => importLoanObligationsMutation.mutate()}
+                    >
+                      {importLoanObligationsMutation.isPending ? 'Preuzimam…' : 'Preuzmi u budžet (FIN_EXPENSE)'}
+                    </Button>
+                  </div>
+                ) : undefined
+              }
+            />
+            {loanObligationsQuery.data.loans.length > 0 && (
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>Mjesec</Th>
+                    <Th numeric>Otplata glavnice</Th>
+                    <Th numeric>Trošak kamate</Th>
+                    <Th numeric>Naknade</Th>
+                    <Th numeric>Ukupni novčani odliv ({loanObligationsQuery.data.currency})</Th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {loanObligationsQuery.data.monthlyTotals.map((m) => (
+                    <Tr key={`${fiscalYear}-${m.month}`}>
+                      <Td className="tabular text-xs">{String(m.month).padStart(2, '0')}/{fiscalYear}</Td>
+                      <Td numeric className="tabular text-xs">{formatDecimal(m.principalPayment)}</Td>
+                      <Td numeric className="tabular text-xs">{formatDecimal(m.interestExpense)}</Td>
+                      <Td numeric className="tabular text-xs">{formatDecimal(m.feesExpense)}</Td>
+                      <Td numeric className="tabular font-semibold">{formatDecimal(m.totalCashOutflow)}</Td>
+                    </Tr>
+                  ))}
+                </tbody>
+              </Table>
+            )}
+          </Card>
+        )}
+      </>
       ) : tab === 'variance' ? (
         <div className="space-y-4">
           <Card>

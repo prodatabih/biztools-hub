@@ -281,11 +281,11 @@ public sealed class KamateModuleIntegrationTests(KamatePostgresWebApplicationFac
         var xlsxBytes = await clientA.GetByteArrayAsync($"/api/v1/tenants/{tenantA}/kamate/cases/{createdCase.Id}/export/xlsx");
         Assert.True(xlsxBytes.Length > 1000 && xlsxBytes[0] == (byte)'P' && xlsxBytes[1] == (byte)'K');
 
-        // Graceful degradation: bez registrovanog IOpenItemsProvider-a vraća praznu listu bez greške
+        // Faza 4: Bilans je registrovan kao IOpenItemsProvider i dostupan je kad je uključen za firmu
         var providers = await clientA.GetFromJsonAsync<List<OpenItemsProviderDescriptorDto>>(
             $"/api/v1/tenants/{tenantA}/kamate/cases/open-items-providers", JsonOpts);
         Assert.NotNull(providers);
-        Assert.Empty(providers!);
+        Assert.Contains(providers!, p => p.ModuleKey == "bilans");
 
         // 4. Planer kredita: kreiraj 2 ponude, uporedi i provjeri ILoanScheduleProvider
         var loan1Resp = await clientA.PostAsJsonAsync($"/api/v1/tenants/{tenantA}/kamate/loans", new

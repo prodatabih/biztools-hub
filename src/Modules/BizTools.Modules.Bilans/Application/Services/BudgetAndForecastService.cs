@@ -2,6 +2,7 @@ using System.Text.Json;
 using BizTools.Core.Contracts.Accounts;
 using BizTools.Core.Contracts.Common;
 using BizTools.Core.Contracts.Events;
+using BizTools.Core.Contracts.Integration;
 using BizTools.Core.Contracts.Partners;
 using BizTools.Core.Contracts.Platform;
 using BizTools.Modules.Bilans.Application.Abstractions;
@@ -10,6 +11,26 @@ using BizTools.Modules.Bilans.Domain;
 using Microsoft.EntityFrameworkCore;
 
 namespace BizTools.Modules.Bilans.Application.Services;
+
+public sealed record LoanObligationsMonthlySummaryDto(
+    int Month,
+    decimal PrincipalPayment,
+    decimal InterestExpense,
+    decimal FeesExpense,
+    decimal TotalCashOutflow);
+
+public sealed record LoanObligationsProjectionResultDto(
+    Guid TenantId,
+    int FiscalYear,
+    string Currency,
+    bool HasActiveProvider,
+    IReadOnlyList<string> ActiveProviderModules,
+    IReadOnlyList<LoanScheduleProjectionDto> Loans,
+    IReadOnlyList<LoanObligationsMonthlySummaryDto> MonthlyTotals,
+    decimal AnnualPrincipalTotal,
+    decimal AnnualInterestTotal,
+    decimal AnnualFeesTotal,
+    decimal AnnualTotalCashOutflow);
 
 public sealed record BudgetLineDto(
     Guid Id,
@@ -87,7 +108,8 @@ public sealed record SaveWhatIfScenarioRequest(
     WhatIfParametersDto Parameters);
 
 /// <summary>
-/// Servis za Budžetiranje (Plan vs. Ostvarenje), Rolling Forecast (YTD + Plan) i Šta-ako (What-If) simulacije.
+/// Servis za Budžetiranje (Plan vs. Ostvarenje), Rolling Forecast (YTD + Plan), Šta-ako (What-If) simulacije
+/// i opciono preuzimanje projektovanih kreditnih obaveza putem ILoanScheduleProvider ugovora.
 /// </summary>
 public sealed class BudgetAndForecastService(
     IBilansDbContext db,
@@ -96,6 +118,8 @@ public sealed class BudgetAndForecastService(
     ControllingService controllingService,
     AccountingEngineService accountingEngine,
     IBudgetFileParser budgetParser,
+    IEnumerable<ILoanScheduleProvider> loanScheduleProviders,
+    IModuleEntitlementService moduleEntitlements,
     IBilansAudit audit)
 {
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web)
@@ -587,6 +611,136 @@ public sealed class BudgetAndForecastService(
         await db.SaveChangesAsync(ct);
         await audit.LogAsync("WhatIfScenario", entity.Id.ToString(), "Deleted", entity.TenantId,
             changes: new { entity.Name }, ct: ct);
+    }
+
+    // ─── Cross-modul integracija: ILoanScheduleProvider (graceful degradation) ───────────────
+
+    public async Task<LoanObligationsProjectionResultDto> GetLoanObligationsPreviewAsync(
+        Guid tenantId,
+        int fiscalYear,
+        CancellationToken ct = default)
+    {
+        if (!await tenantScope.CanAccessTenantAsync(tenantId, ct))
+            throw DomainException.NotFound("TENANT_NOT_FOUND", "Firma nije pronađena.");
+
+        if (fiscalYear is < 2000 or > 2100)
+            throw DomainException.Validation("INVALID_YEAR", "Fiskalna godina mora biti između 2000 i 2100.");
+
+        var tenant = await tenantScope.GetTenantHeaderAsync(tenantId, ct);
+        var enabledModules = await moduleEntitlements.GetEnabledModuleKeysAsync(tenantId, ct);
+
+        var activeProviders = loanScheduleProviders
+            .Where(p => enabledModules.Contains(p.ModuleKey))
+            .ToList();
+
+        var loans = new List<LoanScheduleProjectionDto>();
+        foreach (var provider in activeProviders)
+        {
+            var items = await provider.GetMonthlyProjectionsAsync(tenantId, fiscalYear, ct);
+            loans.AddRange(items);
+        }
+
+        var monthlyTotals = Enumerable.Range(1, 12).Select(month =>
+        {
+            var rows = loans.SelectMany(l => l.Months).Where(m => m.Year == fiscalYear && m.Month == month).ToList();
+            return new LoanObligationsMonthlySummaryDto(
+                Month: month,
+                PrincipalPayment: Math.Round(rows.Sum(r => r.PrincipalPayment), 2, MidpointRounding.AwayFromZero),
+                InterestExpense: Math.Round(rows.Sum(r => r.InterestExpense), 2, MidpointRounding.AwayFromZero),
+                FeesExpense: Math.Round(rows.Sum(r => r.FeesExpense), 2, MidpointRounding.AwayFromZero),
+                TotalCashOutflow: Math.Round(rows.Sum(r => r.TotalCashOutflow), 2, MidpointRounding.AwayFromZero));
+        }).ToList();
+
+        return new LoanObligationsProjectionResultDto(
+            TenantId: tenantId,
+            FiscalYear: fiscalYear,
+            Currency: tenant.Currency,
+            HasActiveProvider: activeProviders.Count > 0,
+            ActiveProviderModules: activeProviders.Select(p => p.ModuleKey).Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+            Loans: loans,
+            MonthlyTotals: monthlyTotals,
+            AnnualPrincipalTotal: Math.Round(monthlyTotals.Sum(m => m.PrincipalPayment), 2, MidpointRounding.AwayFromZero),
+            AnnualInterestTotal: Math.Round(monthlyTotals.Sum(m => m.InterestExpense), 2, MidpointRounding.AwayFromZero),
+            AnnualFeesTotal: Math.Round(monthlyTotals.Sum(m => m.FeesExpense), 2, MidpointRounding.AwayFromZero),
+            AnnualTotalCashOutflow: Math.Round(monthlyTotals.Sum(m => m.TotalCashOutflow), 2, MidpointRounding.AwayFromZero));
+    }
+
+    public async Task<BudgetVersionDetailDto> ImportLoanObligationsIntoBudgetAsync(
+        Guid budgetVersionId,
+        bool includeFees = true,
+        CancellationToken ct = default)
+    {
+        var version = await db.BudgetVersions
+            .Include(b => b.Lines)
+            .FirstOrDefaultAsync(b => b.Id == budgetVersionId, ct)
+            ?? throw DomainException.NotFound("BUDGET_NOT_FOUND", "Verzija budžeta nije pronađena.");
+
+        if (!await tenantScope.CanAccessTenantAsync(version.TenantId, ct))
+            throw DomainException.NotFound("BUDGET_NOT_FOUND", "Verzija budžeta nije pronađena.");
+
+        if (version.Status == BudgetStatus.Approved)
+            throw DomainException.PreconditionFailed("BUDGET_APPROVED", "Odobreni budžet se ne može mijenjati. Kreirajte novu Reforecast verziju.");
+
+        var projection = await GetLoanObligationsPreviewAsync(version.TenantId, version.FiscalYear, ct);
+        if (!projection.HasActiveProvider || projection.Loans.Count == 0)
+            throw DomainException.PreconditionFailed("NO_ACTIVE_LOANS", "Nema aktivnih kreditnih planova sa projektovanim obavezama za odabranu fiskalnu godinu.");
+
+        decimal MonthVal(int m)
+        {
+            var row = projection.MonthlyTotals.First(x => x.Month == m);
+            return Math.Round(row.InterestExpense + (includeFees ? row.FeesExpense : 0m), 2, MidpointRounding.AwayFromZero);
+        }
+
+        // Idempotentni upsert linije FIN_EXPENSE (Finansijski rashodi — kamate i naknade kredita)
+        var existing = version.Lines.FirstOrDefault(l =>
+            l.TargetType == BudgetTargetType.PnlCategory &&
+            string.Equals(l.TargetCode, ManagementPnlEngine.CatFinExpense, StringComparison.OrdinalIgnoreCase) &&
+            string.IsNullOrWhiteSpace(l.DimensionCode));
+
+        if (existing is null)
+        {
+            existing = new BudgetLine
+            {
+                BudgetVersionId = version.Id,
+                TenantId = version.TenantId,
+                TargetType = BudgetTargetType.PnlCategory,
+                TargetCode = ManagementPnlEngine.CatFinExpense,
+                TargetLabel = includeFees ? "Finansijski rashodi (kamate i naknade kredita)" : "Finansijski rashodi (kamate kredita)"
+            };
+            db.BudgetLines.Add(existing);
+            if (!version.Lines.Contains(existing))
+                version.Lines.Add(existing);
+        }
+        else
+        {
+            existing.TargetLabel = includeFees ? "Finansijski rashodi (kamate i naknade kredita)" : "Finansijski rashodi (kamate kredita)";
+        }
+
+        existing.M01 = MonthVal(1);
+        existing.M02 = MonthVal(2);
+        existing.M03 = MonthVal(3);
+        existing.M04 = MonthVal(4);
+        existing.M05 = MonthVal(5);
+        existing.M06 = MonthVal(6);
+        existing.M07 = MonthVal(7);
+        existing.M08 = MonthVal(8);
+        existing.M09 = MonthVal(9);
+        existing.M10 = MonthVal(10);
+        existing.M11 = MonthVal(11);
+        existing.M12 = MonthVal(12);
+
+        await db.SaveChangesAsync(ct);
+
+        await audit.LogAsync("BudgetVersion", version.Id.ToString(), "LoanObligationsImported", version.TenantId,
+            changes: new
+            {
+                version.FiscalYear,
+                loansCount = projection.Loans.Count,
+                includeFees,
+                annualInterestAndFees = existing.AnnualTotal
+            }, ct: ct);
+
+        return ToDetailDto(version);
     }
 
     private static IReadOnlyList<AccountFlowItem> MergeYearMonths(ControllingService.MonthlyFlowsStore store, int year, int fromMonth, int toMonth)

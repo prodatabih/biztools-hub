@@ -74,6 +74,9 @@ export function InterestCasesPage() {
   // Open items import modal (pojavljuje se samo kad postoje aktivni IOpenItemsProvider-i)
   const [providerModal, setProviderModal] = useState(false);
   const [selectedProvider, setSelectedProvider] = useState('');
+  const [providerPartnerId, setProviderPartnerId] = useState<string | null>(null);
+  const [providerDateFrom, setProviderDateFrom] = useState<string>('');
+  const [providerDateTo, setProviderDateTo] = useState<string>('');
 
   const casesQuery = useQuery({
     queryKey: ['kamate', 'cases', activeTenantId, search],
@@ -100,8 +103,13 @@ export function InterestCasesPage() {
   });
 
   const previewOpenItemsQuery = useQuery({
-    queryKey: ['kamate', 'open-items-preview', activeTenantId, selectedCaseId, selectedProvider],
-    queryFn: () => kamateApi.previewOpenItems(activeTenantId!, selectedCaseId!, selectedProvider),
+    queryKey: ['kamate', 'open-items-preview', activeTenantId, selectedCaseId, selectedProvider, providerPartnerId, providerDateFrom, providerDateTo],
+    queryFn: () =>
+      kamateApi.previewOpenItems(activeTenantId!, selectedCaseId!, selectedProvider, {
+        partnerId: providerPartnerId,
+        dateFrom: providerDateFrom || null,
+        dateTo: providerDateTo || null
+      }),
     enabled: Boolean(activeTenantId && selectedCaseId && providerModal && selectedProvider)
   });
 
@@ -181,11 +189,15 @@ export function InterestCasesPage() {
   const importProviderMutation = useMutation({
     mutationFn: () =>
       kamateApi.importOpenItems(activeTenantId!, selectedCaseId!, {
-        sourceModule: selectedProvider
+        sourceModule: selectedProvider,
+        partnerId: providerPartnerId,
+        dateFrom: providerDateFrom || null,
+        dateTo: providerDateTo || null
       }),
     onSuccess: (res) => {
       void queryClient.invalidateQueries({ queryKey: ['kamate', 'case', activeTenantId, selectedCaseId] });
       void queryClient.invalidateQueries({ queryKey: ['kamate', 'calc', activeTenantId, selectedCaseId] });
+      void queryClient.invalidateQueries({ queryKey: ['kamate', 'open-items-preview', activeTenantId, selectedCaseId] });
       setProviderModal(false);
       setNotice({
         tone: 'good',
@@ -328,6 +340,9 @@ export function InterestCasesPage() {
                     variant="secondary"
                     onClick={() => {
                       setSelectedProvider(providers[0].moduleKey);
+                      setProviderPartnerId(detailQuery.data?.partnerId ?? null);
+                      setProviderDateFrom('');
+                      setProviderDateTo('');
                       setProviderModal(true);
                     }}
                   >
@@ -522,24 +537,48 @@ export function InterestCasesPage() {
         footer={
           <>
             <Button variant="secondary" onClick={() => setProviderModal(false)}>Odustani</Button>
-            <Button variant="primary" disabled={importProviderMutation.isPending} onClick={() => importProviderMutation.mutate()}>
+            <Button
+              variant="primary"
+              disabled={
+                importProviderMutation.isPending ||
+                !(previewOpenItemsQuery.data?.some((r) => !r.alreadyImported))
+              }
+              onClick={() => importProviderMutation.mutate()}
+            >
               {importProviderMutation.isPending ? 'Uvozim…' : 'Uvezi nove stavke'}
             </Button>
           </>
         }
       >
         <div className="space-y-3">
-          <Field label="Izvor podataka">
-            <Select value={selectedProvider} onChange={(e) => setSelectedProvider(e.target.value)}>
-              {providers.map((p) => (
-                <option key={p.moduleKey} value={p.moduleKey}>{p.displayName}</option>
-              ))}
-            </Select>
-          </Field>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <Field label="Izvor podataka">
+              <Select value={selectedProvider} onChange={(e) => setSelectedProvider(e.target.value)}>
+                {providers.map((p) => (
+                  <option key={p.moduleKey} value={p.moduleKey}>{p.displayName}</option>
+                ))}
+              </Select>
+            </Field>
+            <Field label="Partner (opciona izmjena filtera)">
+              <PartnerPicker
+                tenantId={activeTenantId}
+                value={providerPartnerId}
+                onChange={(p) => setProviderPartnerId(p?.id ?? null)}
+              />
+            </Field>
+            <Field label="Datum dokumenta od">
+              <DateInput value={providerDateFrom} onChange={setProviderDateFrom} />
+            </Field>
+            <Field label="Datum dokumenta do">
+              <DateInput value={providerDateTo} onChange={setProviderDateTo} />
+            </Field>
+          </div>
           {previewOpenItemsQuery.isLoading ? (
             <Spinner />
+          ) : previewOpenItemsQuery.isError ? (
+            <ErrorNotice error={previewOpenItemsQuery.error} onRetry={() => void previewOpenItemsQuery.refetch()} />
           ) : (previewOpenItemsQuery.data?.length ?? 0) === 0 ? (
-            <EmptyState title="Nema pronađenih stavki" description="Odabrani modul nema otvorenih stavki za ovog partnera." />
+            <EmptyState title="Nema pronađenih stavki" description="Odabrani modul nema otvorenih stavki za odabranog partnera i period." />
           ) : (
             <Table>
               <thead>
@@ -554,7 +593,7 @@ export function InterestCasesPage() {
               <tbody>
                 {previewOpenItemsQuery.data!.map((row) => (
                   <tr key={`${row.sourceModule}-${row.sourceDocumentId}`}>
-                    <Td><Badge tone="neutral">{row.itemType}</Badge></Td>
+                    <Td><Badge tone="neutral">{row.itemType === 'Invoice' ? 'Račun' : 'Uplata'}</Badge></Td>
                     <Td className="font-mono text-xs">{row.documentNumber}</Td>
                     <Td className="tabular text-xs">{formatDate(row.documentDate)} / {formatDate(row.dueDate)}</Td>
                     <Td numeric>{formatDecimal(row.amount)} {row.currency}</Td>

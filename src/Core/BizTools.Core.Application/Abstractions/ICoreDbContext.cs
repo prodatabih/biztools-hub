@@ -8,6 +8,7 @@ namespace BizTools.Core.Application.Abstractions;
 /// </summary>
 public interface ICoreDbContext
 {
+    DbSet<AppUser> Users { get; }
     DbSet<Tenant> Tenants { get; }
     DbSet<UserTenantAccess> UserTenantAccesses { get; }
     DbSet<TenantModuleEntitlement> TenantModuleEntitlements { get; }

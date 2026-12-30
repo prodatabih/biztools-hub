@@ -343,8 +343,18 @@ export const kamateApi = {
     apiRequest<InterestStatementResult>(`/api/v1/tenants/${tenantId}/kamate/cases/${caseId}/calculate${calculationDate ? `?calculationDate=${calculationDate}` : ''}`),
   listOpenItemsProviders: (tenantId: string) =>
     apiRequest<OpenItemsProviderDescriptor[]>(`/api/v1/tenants/${tenantId}/kamate/cases/open-items-providers`),
-  previewOpenItems: (tenantId: string, caseId: string, sourceModule: string) =>
-    apiRequest<OpenItemPreviewRow[]>(`/api/v1/tenants/${tenantId}/kamate/cases/${caseId}/open-items/preview?sourceModule=${encodeURIComponent(sourceModule)}`),
+  previewOpenItems: (
+    tenantId: string,
+    caseId: string,
+    sourceModule: string,
+    filters?: { partnerId?: string | null; dateFrom?: string | null; dateTo?: string | null }
+  ) => {
+    const qs = new URLSearchParams({ sourceModule });
+    if (filters?.partnerId) qs.set('partnerId', filters.partnerId);
+    if (filters?.dateFrom) qs.set('dateFrom', filters.dateFrom);
+    if (filters?.dateTo) qs.set('dateTo', filters.dateTo);
+    return apiRequest<OpenItemPreviewRow[]>(`/api/v1/tenants/${tenantId}/kamate/cases/${caseId}/open-items/preview?${qs.toString()}`);
+  },
   importOpenItems: (tenantId: string, caseId: string, body: Record<string, unknown>) =>
     apiRequest<{ invoicesAdded: number; paymentsAdded: number; skippedDuplicates: number }>(`/api/v1/tenants/${tenantId}/kamate/cases/${caseId}/open-items/import`, { method: 'POST', body: JSON.stringify(body) }),
 

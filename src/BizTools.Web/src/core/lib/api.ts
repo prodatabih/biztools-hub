@@ -263,6 +263,19 @@ export interface DashboardSummary {
   }[];
 }
 
+export interface NotificationItem {
+  id: string;
+  tenantId?: string | null;
+  moduleKey: string;
+  title: string;
+  message: string;
+  severity: NotificationSeverity;
+  linkUrl?: string | null;
+  isRead: boolean;
+  createdAt: string;
+  readAt?: string | null;
+}
+
 export interface SearchHit {
   moduleKey: string;
   entityType: string;
@@ -452,6 +465,10 @@ export const coreApi = {
   // Dashboard & Search
   dashboard: (tenantId?: string) =>
     apiRequest<DashboardSummary>(`/api/v1/dashboard${tenantId ? `?tenantId=${tenantId}` : ''}`),
+  listNotifications: (unreadOnly = false, limit = 20) =>
+    apiRequest<NotificationItem[]>(`/api/v1/dashboard/notifications?unreadOnly=${unreadOnly}&limit=${limit}`),
+  markNotificationRead: (notificationId: string) =>
+    apiRequest<void>(`/api/v1/dashboard/notifications/${notificationId}/read`, { method: 'POST' }),
   search: (q: string, tenantId?: string) => {
     const qs = new URLSearchParams({ q });
     if (tenantId) qs.set('tenantId', tenantId);
