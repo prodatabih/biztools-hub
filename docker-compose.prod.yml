@@ -1,0 +1,63 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: biztools-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-biztools}
+      POSTGRES_USER: ${POSTGRES_USER:-biztools_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Postavite POSTGRES_PASSWORD u .env fajlu}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Postavite POSTGRES_APP_PASSWORD u .env fajlu}
+    volumes:
+      - biztools_pg_data:/var/lib/postgresql/data
+      - ./docker/postgres/init-prod.sh:/docker-entrypoint-initdb.d/01-init-prod.sh:ro
+    networks:
+      - biztools_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-biztools_admin} -d ${POSTGRES_DB:-biztools}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: biztools-platform
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ASPNETCORE_ENVIRONMENT: Production
+      ConnectionStrings__DefaultConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-biztools};Username=biztools_app;Password=${POSTGRES_APP_PASSWORD}"
+      ConnectionStrings__MigrationConnection: "Host=postgres;Port=5432;Database=${POSTGRES_DB:-biztools};Username=${POSTGRES_USER:-biztools_admin};Password=${POSTGRES_PASSWORD}"
+      Seed__AdminEmail: "${SEED_ADMIN_EMAIL:-admin@biztools.ba}"
+      Seed__AdminPassword: "${SEED_ADMIN_PASSWORD:-}"
+      Seed__AdminFullName: "${SEED_ADMIN_FULL_NAME:-Administrator sistema}"
+      Smtp__Host: "${SMTP_HOST:-}"
+      Smtp__Port: "${SMTP_PORT:-587}"
+      Smtp__UseSsl: "${SMTP_USE_SSL:-true}"
+      Smtp__Username: "${SMTP_USERNAME:-}"
+      Smtp__Password: "${SMTP_PASSWORD:-}"
+      Smtp__FromEmail: "${SMTP_FROM_EMAIL:-noreply@biztools.ba}"
+      Smtp__FromName: "${SMTP_FROM_NAME:-BizTools OS}"
+      Smtp__PublicBaseUrl: "${PUBLIC_BASE_URL:-https://biztools.ba}"
+      Ai__Provider: "${AI_PROVIDER:-Mock}"
+      Ai__ApiKey: "${AI_API_KEY:-}"
+      Ai__Model: "${AI_MODEL:-}"
+    volumes:
+      - biztools_dataprotection:/home/app/.aspnet/DataProtection-Keys
+    networks:
+      - web_proxy
+      - biztools_internal
+
+networks:
+  web_proxy:
+    external: true
+  biztools_internal:
+    driver: bridge
+
+volumes:
+  biztools_pg_data:
+  biztools_dataprotection:

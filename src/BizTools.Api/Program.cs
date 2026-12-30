@@ -7,8 +7,16 @@ using BizTools.Core.Infrastructure;
 using BizTools.Core.Infrastructure.Persistence;
 using BizTools.Modules.Bilans;
 using BizTools.Modules.Kamate;
+using Microsoft.AspNetCore.HttpOverrides;
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownNetworks.Clear();
+    options.KnownProxies.Clear();
+});
 
 builder.Services.AddScoped<ICurrentUser, HttpCurrentUser>();
 builder.Services.AddBizToolsCore(builder.Configuration);
@@ -72,6 +80,7 @@ if (!skipStartupMigration)
     await CoreDbSeeder.MigrateAndSeedAllAsync(app.Services, app.Environment.IsDevelopment());
 }
 
+app.UseForwardedHeaders();
 app.UseMiddleware<CorrelationIdMiddleware>();
 app.UseMiddleware<DomainExceptionMiddleware>();
 

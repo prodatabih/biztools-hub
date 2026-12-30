@@ -1,4 +1,4 @@
-name: Deploy BizTools Hub
+name: Deploy BizTools OS Platform
 
 on:
   push:
@@ -10,7 +10,7 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy to Contabo via SSH
+      - name: Deploy BizTools OS to Contabo VPS (/opt/biztools/platform)
         env:
           CONTABO_HOST: ${{ secrets.CONTABO_HOST }}
           CONTABO_USER: ${{ secrets.CONTABO_USER }}
@@ -25,15 +25,248 @@ jobs:
 
           ssh -i ~/.ssh/contabo_deploy -o BatchMode=yes "$CONTABO_USER@$CONTABO_HOST" bash -s <<'EOF'
             set -euo pipefail
-            cd /opt/biztools/hub
+
+            APP_DIR="/opt/biztools/platform"
+            BILANS_ENV="/opt/biztools/bilans/.env"
+            KAMATE_ENV="/opt/biztools/kamate/.env"
+
+            echo "=== Aktivni kontejneri prije deploya ==="
+            docker ps --format "table {{.Names}}\t{{.Status}}"
+
+            # 1. Kloniraj ili ažuriraj /opt/biztools/platform na main granu
+            if [ ! -d "$APP_DIR/.git" ]; then
+              mkdir -p "$(dirname "$APP_DIR")"
+              git clone https://github.com/prodatabih/biztools-hub.git "$APP_DIR"
+            fi
+
+            cd "$APP_DIR"
+            git fetch origin main
+            git checkout main
             git pull --ff-only origin main
-            docker compose up -d --build
-            docker image prune -f
+            chmod +x docker/postgres/init-prod.sh
+
+            # 2. Idempotentno kreiranje produkcijskog .env fajla (umask 077, bez ispisa tajni)
+            if [ ! -f "$APP_DIR/.env" ]; then
+              umask 077
+              PG_ADMIN_PASS=$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 28)
+              PG_APP_PASS=$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 28)
+              {
+                echo "POSTGRES_DB=biztools"
+                echo "POSTGRES_USER=biztools_admin"
+                echo "POSTGRES_PASSWORD=${PG_ADMIN_PASS}"
+                echo "POSTGRES_APP_PASSWORD=${PG_APP_PASS}"
+                echo "PUBLIC_BASE_URL=https://biztools.ba"
+                echo "SMTP_FROM_NAME=BizTools OS"
+                echo "SEED_ADMIN_EMAIL=admin@biztools.ba"
+              } > "$APP_DIR/.env"
+
+              # Kopiraj SMTP i admin postavke sa bilans/.env (ili kamate/.env kao fallback)
+              SOURCE_ENV=""
+              if [ -f "$BILANS_ENV" ]; then
+                SOURCE_ENV="$BILANS_ENV"
+              elif [ -f "$KAMATE_ENV" ]; then
+                SOURCE_ENV="$KAMATE_ENV"
+              fi
+
+              if [ -n "$SOURCE_ENV" ]; then
+                grep -E '^(SMTP_HOST|SMTP_PORT|SMTP_USE_SSL|SMTP_USERNAME|SMTP_PASSWORD|SMTP_FROM_EMAIL|SEED_ADMIN_PASSWORD|SEED_ADMIN_FULL_NAME|AI_PROVIDER|AI_API_KEY|AI_MODEL)=' "$SOURCE_ENV" >> "$APP_DIR/.env" || true
+              fi
+
+              if ! grep -q '^SEED_ADMIN_PASSWORD=.\+' "$APP_DIR/.env"; then
+                ADMIN_INIT_PASS="Bt$(openssl rand -base64 18 | tr -dc 'A-Za-z0-9' | head -c 16)9!"
+                echo "SEED_ADMIN_PASSWORD=${ADMIN_INIT_PASS}" >> "$APP_DIR/.env"
+              fi
+
+              chmod 600 "$APP_DIR/.env"
+              echo "Kreiran inicijalni $APP_DIR/.env."
+            else
+              # Osiguraj da SEED_ADMIN_EMAIL i PUBLIC_BASE_URL postoje i da je SMTP sinhronizovan ako nedostaje
+              if ! grep -q '^SEED_ADMIN_EMAIL=' "$APP_DIR/.env"; then
+                echo "SEED_ADMIN_EMAIL=admin@biztools.ba" >> "$APP_DIR/.env"
+              fi
+              if ! grep -q '^PUBLIC_BASE_URL=' "$APP_DIR/.env"; then
+                echo "PUBLIC_BASE_URL=https://biztools.ba" >> "$APP_DIR/.env"
+              fi
+              if [ -f "$BILANS_ENV" ] && ! grep -q '^SMTP_HOST=.\+' "$APP_DIR/.env"; then
+                umask 077
+                grep -vE '^(SMTP_HOST|SMTP_PORT|SMTP_USE_SSL|SMTP_USERNAME|SMTP_PASSWORD|SMTP_FROM_EMAIL|SMTP_FROM_NAME)=' "$APP_DIR/.env" > "$APP_DIR/.env.tmp" || true
+                grep -E '^(SMTP_HOST|SMTP_PORT|SMTP_USE_SSL|SMTP_USERNAME|SMTP_PASSWORD|SMTP_FROM_EMAIL)=' "$BILANS_ENV" >> "$APP_DIR/.env.tmp" || true
+                echo "SMTP_FROM_NAME=BizTools OS" >> "$APP_DIR/.env.tmp"
+                mv "$APP_DIR/.env.tmp" "$APP_DIR/.env"
+                chmod 600 "$APP_DIR/.env"
+                echo "Dopunjene SMTP postavke iz $BILANS_ENV."
+              fi
+            fi
+
+            # 3. Podigni PostgreSQL 16 i BizTools OS platformu (izolovana mreža biztools_internal + web_proxy)
+            docker compose -f docker-compose.prod.yml up -d --build
+
+            # Sačekaj da biztools-platform kontejner bude zdrav (Up healthy)
+            HEALTHY=0
+            for i in $(seq 1 45); do
+              if docker exec biztools-platform curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
+                HEALTHY=1
+                echo "Kontejner biztools-platform je zdrav."
+                break
+              fi
+              sleep 2
+            done
+
+            if [ "$HEALTHY" -ne 1 ]; then
+              echo "GREŠKA: biztools-platform nije postao zdrav u predviđenom roku. Posljednji logovi:"
+              docker logs --tail 80 biztools-platform || true
+              exit 1
+            fi
+            docker exec biztools-platform curl -fsS http://127.0.0.1:8080/health
+            echo ""
+
+            # 4. Zero-downtime ažuriranje Caddyfile-a (backup -> usmjeravanje biztools.ba i www.biztools.ba -> validate -> reload)
+            CADDYFILE=$(docker inspect caddy-proxy --format '{{range .Mounts}}{{if eq .Destination "/etc/caddy/Caddyfile"}}{{.Source}}{{end}}{{end}}' 2>/dev/null || true)
+            if [ -z "$CADDYFILE" ]; then
+              for candidate in /opt/proxy/Caddyfile /opt/caddy/Caddyfile /etc/caddy/Caddyfile; do
+                if [ -f "$candidate" ]; then
+                  CADDYFILE="$candidate"
+                  break
+                fi
+              done
+            fi
+
+            if [ -z "$CADDYFILE" ] || [ ! -f "$CADDYFILE" ]; then
+              echo "GREŠKA: Caddyfile nije pronađen."
+              exit 1
+            fi
+
+            TS=$(date +%Y%m%d%H%M%S)
+            BACKUP_FILE="${CADDYFILE}.bak.${TS}"
+            cp "$CADDYFILE" "$BACKUP_FILE"
+
+            python3 - "$CADDYFILE" <<'PYEOF'
+import pathlib, re, sys
+
+path = pathlib.Path(sys.argv[1])
+lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+
+TARGET_HOSTS = {"biztools.ba", "www.biztools.ba", "https://biztools.ba", "https://www.biztools.ba"}
+
+out = []
+depth = 0
+in_target_block = False
+saw_apex = False
+saw_www = False
+changed = False
+
+for line in lines:
+    stripped = line.strip()
+    if depth == 0 and stripped and not stripped.startswith("#") and "{" in stripped:
+        header = stripped.split("{", 1)[0].strip()
+        hosts = [h.strip().rstrip(",") for h in re.split(r'[\s,]+', header) if h.strip()]
+        if hosts and all(h in TARGET_HOSTS for h in hosts):
+            in_target_block = True
+            if any(h in ("biztools.ba", "https://biztools.ba") for h in hosts):
+                saw_apex = True
+            if any(h in ("www.biztools.ba", "https://www.biztools.ba") for h in hosts):
+                saw_www = True
+
+    if in_target_block and re.match(r'^\s*reverse_proxy\s+\S+', line):
+        new_line = re.sub(r'^(\s*reverse_proxy\s+)\S+(.*)$', r'\1biztools-platform:8080\2', line)
+        if new_line != line:
+            changed = True
+            line = new_line
+
+    out.append(line)
+
+    # Ažuriraj dubinu zagrada (ignorišući komentare)
+    code_part = line.split("#", 1)[0]
+    depth += code_part.count("{") - code_part.count("}")
+    if depth <= 0:
+        depth = 0
+        in_target_block = False
+
+text = "".join(out)
+if not saw_apex:
+    text = text.rstrip() + "\n\nbiztools.ba, www.biztools.ba {\n    encode gzip zstd\n    reverse_proxy biztools-platform:8080\n}\n"
+    changed = True
+elif not saw_www:
+    text = text.rstrip() + "\n\nwww.biztools.ba {\n    redir https://biztools.ba{uri} permanent\n}\n"
+    changed = True
+
+if changed:
+    path.write_text(text, encoding="utf-8")
+    print("Caddyfile ažuriran: biztools.ba / www.biztools.ba -> biztools-platform:8080.")
+else:
+    print("Caddyfile već usmjerava biztools.ba i www.biztools.ba na biztools-platform:8080.")
+PYEOF
+
+            if docker exec -w /etc/caddy caddy-proxy caddy validate --config /etc/caddy/Caddyfile; then
+              docker exec -w /etc/caddy caddy-proxy caddy reload --config /etc/caddy/Caddyfile
+              echo "Caddy uspješno validiran i osvježen (backup sačuvan: $BACKUP_FILE)."
+            else
+              mv "$BACKUP_FILE" "$CADDYFILE"
+              echo "GREŠKA: Caddy validacija nije prošla — vraćen prethodni Caddyfile!"
+              exit 1
+            fi
+
+            # 5. Live verifikacija sa servera PRIJE gašenja starih kontejnera
+            sleep 3
+            HEALTH_JSON=$(curl -fsS https://biztools.ba/health)
+            echo "Live health: $HEALTH_JSON"
+            echo "$HEALTH_JSON" | grep -q '"biztools-platform"'
+            curl -fsS -o /dev/null https://biztools.ba/
+            curl -fsS -o /dev/null https://biztools.ba/kamate/kalkulator
+            curl -fsS -o /dev/null https://sinteza.news/
+            curl -fsS -o /dev/null https://api.sinteza.news/api/news/categories
+            echo "Live verifikacija nove platforme i sinteza.news uspješna."
+
+            # 6. Gašenje starog statičkog biztools-hub i starog samostalnog biztools-bilans kontejnera
+            # (bez brisanja direktorija i bez brisanja Docker volumena baze podataka!)
+            for old_name in biztools-hub biztools_hub; do
+              if docker ps -a --format '{{.Names}}' | grep -qx "$old_name"; then
+                echo "Gasim stari statički kontejner: $old_name"
+                docker stop "$old_name" >/dev/null 2>&1 || true
+                docker rm "$old_name" >/dev/null 2>&1 || true
+              fi
+            done
+
+            if docker ps --format '{{.Names}}' | grep -qx 'biztools-bilans'; then
+              echo "Gasim stari samostalni kontejner: biztools-bilans (volumeni i .env ostaju sačuvani)"
+              docker stop biztools-bilans >/dev/null 2>&1 || true
+            fi
+
+            docker image prune -f >/dev/null 2>&1 || true
+
+            echo "=== Aktivni kontejneri nakon deploya ==="
+            docker ps --format "table {{.Names}}\t{{.Status}}"
           EOF
 
-      - name: Verify live endpoints
+      - name: Verify live HTTPS endpoints (BizTools OS & Sinteza)
         run: |
           set -euo pipefail
-          sleep 5
-          curl -fsS https://biztools.ba/health
-          curl -fsS -o /dev/null https://biztools.ba/
+          sleep 3
+          echo "Provjeravam https://biztools.ba/health ..."
+          HEALTH=$(curl -fsS https://biztools.ba/health)
+          echo "$HEALTH"
+          echo "$HEALTH" | grep -q '"biztools-platform"'
+
+          echo "Provjeravam https://biztools.ba/api/v1/health ..."
+          curl -fsS https://biztools.ba/api/v1/health
+          echo ""
+
+          echo "Provjeravam https://biztools.ba/ (200 OK) ..."
+          curl -fsS -o /dev/null -w "HTTP %{http_code}\n" https://biztools.ba/
+
+          echo "Provjeravam https://biztools.ba/kamate/kalkulator (javno bez prijave, 200 OK) ..."
+          curl -fsS -o /dev/null -w "HTTP %{http_code}\n" https://biztools.ba/kamate/kalkulator
+
+          echo "Provjeravam javne zakonske stope /api/v1/public/kamate/rates ..."
+          curl -fsS https://biztools.ba/api/v1/public/kamate/rates | grep -q '"FBiH"'
+
+          echo "Provjeravam /mcp (očekivano 401 bez tokena) ..."
+          MCP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST -H "Content-Type: application/json" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' https://biztools.ba/mcp)
+          echo "MCP status bez tokena: HTTP $MCP_STATUS"
+          test "$MCP_STATUS" = "401"
+
+          echo "Provjeravam nepovezane servise (sinteza.news) ..."
+          curl -fsS -o /dev/null -w "sinteza.news: HTTP %{http_code}\n" https://sinteza.news/
+          curl -fsS -o /dev/null -w "api.sinteza.news: HTTP %{http_code}\n" https://api.sinteza.news/api/news/categories
+
+          echo "Svi produkcijski endpointi na https://biztools.ba i sinteza.news su verifikovani!"
