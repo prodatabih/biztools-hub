@@ -68,6 +68,8 @@ public sealed class PostgresCoreWebApplicationFactory : WebApplicationFactory<Pr
                     IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'biztools_app') THEN
                         CREATE ROLE biztools_app LOGIN PASSWORD 'biztools_app_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
                     END IF;
+                EXCEPTION WHEN duplicate_object OR unique_violation THEN
+                    NULL;
                 END
                 $$;
                 """;
