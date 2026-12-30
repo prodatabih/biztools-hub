@@ -22,6 +22,7 @@ public static class CoreDbSeeder
 {
     public const string DefaultAdminEmail = "admin@biztools.ba";
     public const string AdminRoleName = "Administrator";
+    public const string CompanyAdminRoleName = "Administrator firme";
     public const string AccountantRoleName = "Računovođa";
     public const string ViewerRoleName = "Pregledač";
     public const string SelfServiceRoleName = "Samostalni korisnik";
@@ -110,6 +111,24 @@ public static class CoreDbSeeder
                     CorePermissions.ModulesAssignedRead
                 }.Concat(moduleAssignedReadExport), ct);
 
+            await EnsureRoleAsync(db, roleManager, CompanyAdminRoleName,
+                "Administrator firme: otvara i uređuje svoje firme, podešava AI svojih firmi, otvara svoje korisnike i veže ih isključivo za svoje firme.",
+                new[]
+                {
+                    CorePermissions.TenantsAssignedRead,
+                    CorePermissions.TenantsAssignedWrite,
+                    CorePermissions.AdminOwnUsersRead,
+                    CorePermissions.AdminOwnUsersWrite,
+                    CorePermissions.AdminRolesRead,
+                    CorePermissions.PartnersAssignedRead,
+                    CorePermissions.PartnersAssignedWrite,
+                    CorePermissions.AccountsAssignedRead,
+                    CorePermissions.AccountsAssignedWrite,
+                    CorePermissions.RegulatoryAllRead,
+                    CorePermissions.ModulesAssignedRead,
+                    CorePermissions.McpUse
+                }.Concat(moduleAssignedAll), ct);
+
             await EnsureRoleAsync(db, roleManager, SelfServiceRoleName,
                 "Samostalni korisnik: upravlja isključivo svojim firmama, partnerima, kontnim planom i modulima.",
                 new[]
@@ -126,6 +145,25 @@ public static class CoreDbSeeder
                 }.Concat(moduleAssignedAll), ct);
 
             await SeedConfiguredAdminAsync(userManager, configuration);
+
+            // Postojećoj produkcijskoj firmi FIRMA (JIB 1234567890123) podrazumijevano odobri zajednički AI ako nema podešenja
+            var existingOwnerTenant = await db.Tenants
+                .AsNoTracking()
+                .FirstOrDefaultAsync(t => t.Code == "FIRMA" && t.TaxIdJib == "1234567890123", ct);
+            if (existingOwnerTenant is not null &&
+                !await db.TenantAiSettings.AnyAsync(x => x.TenantId == existingOwnerTenant.Id, ct))
+            {
+                db.TenantAiSettings.Add(new TenantAiSetting
+                {
+                    TenantId = existingOwnerTenant.Id,
+                    Provider = "Mock",
+                    AllowSharedPlatformAi = true,
+                    IsChatEnabled = true,
+                    UpdatedAt = DateTimeOffset.UtcNow,
+                    UpdatedByEmail = DefaultAdminEmail
+                });
+                await db.SaveChangesAsync(ct);
+            }
 
             if (isDevelopment)
             {
@@ -208,6 +246,9 @@ public static class CoreDbSeeder
             ALTER TABLE core.company_accounts ENABLE ROW LEVEL SECURITY;
             ALTER TABLE core.company_accounts FORCE ROW LEVEL SECURITY;
 
+            ALTER TABLE core.tenant_ai_settings ENABLE ROW LEVEL SECURITY;
+            ALTER TABLE core.tenant_ai_settings FORCE ROW LEVEL SECURITY;
+
             DO $$
             DECLARE
                 tbl text;
@@ -231,7 +272,8 @@ public static class CoreDbSeeder
                     'tenant_module_entitlements',
                     'partners',
                     'partner_bank_accounts',
-                    'company_accounts'
+                    'company_accounts',
+                    'tenant_ai_settings'
                 ]
                 LOOP
                     IF NOT EXISTS (

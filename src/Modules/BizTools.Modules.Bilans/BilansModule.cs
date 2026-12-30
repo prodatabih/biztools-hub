@@ -76,7 +76,7 @@ public sealed class BilansModule : IBizToolsModule
         services.AddSingleton<IPhase2Exporter, Phase2Exporter>();
         services.AddSingleton<IBoardPackExporter, BoardPackExporter>();
         services.AddHttpClient();
-        services.AddSingleton<IAiClient, ConfigurableAiClient>();
+        services.AddScoped<IAiClient, ConfigurableAiClient>();
 
         // Aplikacijski servisi Modula 1 (Faze 1–5)
         services.AddScoped<FiscalPeriodService>();

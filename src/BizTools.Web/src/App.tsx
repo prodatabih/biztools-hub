@@ -162,7 +162,13 @@ export function App() {
                 <Route
                   path="/administracija"
                   element={
-                    <WorkspaceGuard permissions={[CorePermissions.AdminUsersRead, CorePermissions.AdminRolesRead]}>
+                    <WorkspaceGuard
+                      permissions={[
+                        CorePermissions.AdminUsersRead,
+                        CorePermissions.AdminOwnUsersRead,
+                        CorePermissions.AdminRolesRead
+                      ]}
+                    >
                       <UsersAndRolesPage />
                     </WorkspaceGuard>
                   }

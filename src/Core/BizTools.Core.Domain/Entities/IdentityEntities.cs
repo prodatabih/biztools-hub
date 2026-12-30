@@ -13,6 +13,7 @@ public sealed class AppUser : IdentityUser<Guid>
     public bool IsLinkedToProfile { get; set; } = true;
     public int MaxTenantsAllowed { get; set; } = 3;
     public bool EmailNotificationsEnabled { get; set; } = true;
+    public Guid? CreatedByUserId { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 
     public ICollection<UserTenantAccess> TenantAccesses { get; set; } = new List<UserTenantAccess>();

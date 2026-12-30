@@ -521,7 +521,7 @@ export const coreApi = {
     apiRequest<void>(`/api/v1/mcp/tokens/${tokenId}`, { method: 'DELETE' }),
   listAvailableMcpTools: () => apiRequest<AvailableMcpTool[]>('/api/v1/mcp/tools'),
 
-  // AI postavke (admin) i ugrađeni AI asistent
+  // AI postavke (globalne + po firmi) i ugrađeni AI asistent
   getAiSettings: () => apiRequest<AiSettingsDto>('/api/v1/admin/ai-settings'),
   saveAiSettings: (body: SaveAiSettingsRequest) =>
     apiRequest<AiSettingsDto>('/api/v1/admin/ai-settings', { method: 'PUT', body: JSON.stringify(body) }),
@@ -529,6 +529,15 @@ export const coreApi = {
     apiRequest<AiConnectionTestResult>('/api/v1/admin/ai-settings/test', { method: 'POST', body: JSON.stringify(body) }),
   listAiModels: (body: { provider: string; apiKey?: string | null; baseUrl?: string | null }) =>
     apiRequest<AiModelsListResult>('/api/v1/admin/ai-settings/models', { method: 'POST', body: JSON.stringify(body) }),
+
+  getTenantAiSettings: (tenantId: string) =>
+    apiRequest<TenantAiSettingsDto>(`/api/v1/tenants/${tenantId}/ai-settings`),
+  saveTenantAiSettings: (tenantId: string, body: SaveTenantAiSettingsRequest) =>
+    apiRequest<TenantAiSettingsDto>(`/api/v1/tenants/${tenantId}/ai-settings`, { method: 'PUT', body: JSON.stringify(body) }),
+  testTenantAiConnection: (tenantId: string, body: { provider: string; apiKey?: string | null; model?: string | null; baseUrl?: string | null }) =>
+    apiRequest<AiConnectionTestResult>(`/api/v1/tenants/${tenantId}/ai-settings/test`, { method: 'POST', body: JSON.stringify(body) }),
+  listTenantAiModels: (tenantId: string, body: { provider: string; apiKey?: string | null; baseUrl?: string | null }) =>
+    apiRequest<AiModelsListResult>(`/api/v1/tenants/${tenantId}/ai-settings/models`, { method: 'POST', body: JSON.stringify(body) }),
 
   getAiChatStatus: (tenantId?: string | null) =>
     apiRequest<AiChatStatusDto>(`/api/v1/ai/chat/status${tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : ''}`),
@@ -570,6 +579,35 @@ export interface SaveAiSettingsRequest {
   dailyMessageLimitPerUser: number;
 }
 
+export interface TenantAiSettingsDto {
+  tenantId: string;
+  provider: string;
+  model: string;
+  baseUrl?: string | null;
+  hasSavedApiKey: boolean;
+  apiKeyMasked?: string | null;
+  isChatEnabled: boolean;
+  allowSharedPlatformAi: boolean;
+  canManageSharedPlatformAi: boolean;
+  sharedPlatformAiAvailable: boolean;
+  effectiveSource: string;
+  effectiveProvider: string;
+  effectiveModel: string;
+  isEffectiveConfigured: boolean;
+  updatedAt?: string | null;
+  updatedByEmail?: string | null;
+}
+
+export interface SaveTenantAiSettingsRequest {
+  provider: string;
+  apiKey?: string | null;
+  clearApiKey: boolean;
+  model?: string | null;
+  baseUrl?: string | null;
+  isChatEnabled: boolean;
+  allowSharedPlatformAi?: boolean | null;
+}
+
 export interface AiConnectionTestResult {
   ok: boolean;
   provider: string;
@@ -596,6 +634,7 @@ export interface AiChatStatusDto {
   isChatEnabled: boolean;
   provider: string;
   model: string;
+  source: string;
   dailyLimit: number;
   usedToday: number;
   availableReadToolsCount: number;

@@ -42,6 +42,40 @@ public sealed class AiSettingsController(AiSettingsService settingsService) : Co
 }
 
 /// <summary>
+/// Podešavanje AI provajdera i API ključa za pojedinačnu firmu (Administrator firme i Glavni administrator).
+/// Samo Glavni administrator može uključiti opciju korištenja zajedničkog AI platforme.
+/// </summary>
+[ApiController]
+[Route("api/v1/tenants/{tenantId:guid}/ai-settings")]
+[Authorize]
+public sealed class TenantAiSettingsController(AiSettingsService settingsService) : ControllerBase
+{
+    [HttpGet]
+    [HasAnyPermission(CorePermissions.TenantsAssignedWrite, CorePermissions.TenantsAllWrite)]
+    [NoMcp("AI podešenja i maskirani API ključ firme uređuju se isključivo kroz web interfejs.")]
+    public async Task<IActionResult> Get(Guid tenantId, CancellationToken ct) =>
+        Ok(await settingsService.GetTenantSettingsAsync(tenantId, ct));
+
+    [HttpPut]
+    [HasAnyPermission(CorePermissions.TenantsAssignedWrite, CorePermissions.TenantsAllWrite)]
+    [NoMcp("Snimanje šifrovanog AI API ključa firme dozvoljeno je isključivo kroz web interfejs.")]
+    public async Task<IActionResult> Save(Guid tenantId, [FromBody] SaveTenantAiSettingsRequest req, CancellationToken ct) =>
+        Ok(await settingsService.SaveTenantSettingsAsync(tenantId, req, ct));
+
+    [HttpPost("test")]
+    [HasAnyPermission(CorePermissions.TenantsAssignedWrite, CorePermissions.TenantsAllWrite)]
+    [NoMcp("Testiranje konekcije AI ključa firme iz forme postavki firme.")]
+    public async Task<IActionResult> Test(Guid tenantId, [FromBody] TestAiConnectionRequest req, CancellationToken ct) =>
+        Ok(await settingsService.TestTenantConnectionAsync(tenantId, req, ct));
+
+    [HttpPost("models")]
+    [HasAnyPermission(CorePermissions.TenantsAssignedWrite, CorePermissions.TenantsAllWrite)]
+    [NoMcp("Dohvatanje liste aktivnih modela za API ključ firme iz forme postavki firme.")]
+    public async Task<IActionResult> ListModels(Guid tenantId, [FromBody] ListAiModelsRequest req, CancellationToken ct) =>
+        Ok(await settingsService.ListTenantModelsAsync(tenantId, req, ct));
+}
+
+/// <summary>
 /// Ugrađeni AI asistent unutar web aplikacije (dostupan sa računara i telefona bez instalacije).
 /// </summary>
 [ApiController]

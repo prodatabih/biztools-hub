@@ -4,6 +4,7 @@ using BizTools.Core.Application.Platform;
 using BizTools.Core.Contracts.Common;
 using BizTools.Core.Contracts.Platform;
 using BizTools.Core.Domain.Entities;
+using BizTools.Core.Domain.Security;
 using BizTools.Core.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
@@ -16,19 +17,48 @@ public sealed class AdminService(
     RoleManager<AppRole> roleManager,
     PermissionRegistry permissionRegistry,
     IRlsBypassAccessor rlsBypass,
+    ICurrentUser currentUser,
     IAuditWriter audit) : IAdminService
 {
+    private bool IsGlobalUserReader => currentUser.HasPermission(CorePermissions.AdminUsersRead);
+    private bool IsGlobalUserWriter => currentUser.HasPermission(CorePermissions.AdminUsersWrite);
+    private bool IsGlobalRoleManager => currentUser.HasPermission(CorePermissions.AdminRolesWrite) || IsGlobalUserWriter;
+
+    private static readonly HashSet<string> PrivilegedGlobalPermissions = new(StringComparer.Ordinal)
+    {
+        CorePermissions.AdminUsersRead,
+        CorePermissions.AdminUsersWrite,
+        CorePermissions.AdminOwnUsersRead,
+        CorePermissions.AdminOwnUsersWrite,
+        CorePermissions.AdminRolesRead,
+        CorePermissions.AdminRolesWrite,
+        CorePermissions.TenantsAllRead,
+        CorePermissions.TenantsAllWrite,
+        CorePermissions.ModulesAllManage,
+        CorePermissions.RegulatoryAllWrite,
+        CorePermissions.AuditAllRead
+    };
+
     public async Task<IReadOnlyList<AdminUserDto>> ListUsersAsync(CancellationToken ct = default)
     {
         List<AppUser> users;
         using (rlsBypass.BeginBypass())
         {
-            users = await db.Users
+            var query = db.Users
                 .AsNoTracking()
                 .Include(u => u.PermissionOverrides)
                 .Include(u => u.TenantAccesses).ThenInclude(a => a.Tenant)
-                .OrderBy(u => u.Email)
-                .ToListAsync(ct);
+                .AsQueryable();
+
+            if (!IsGlobalUserReader)
+            {
+                if (!currentUser.UserId.HasValue)
+                    return [];
+                var creatorId = currentUser.UserId.Value;
+                query = query.Where(u => u.CreatedByUserId == creatorId);
+            }
+
+            users = await query.OrderBy(u => u.Email).ToListAsync(ct);
         }
 
         var result = new List<AdminUserDto>(users.Count);
@@ -57,11 +87,11 @@ public sealed class AdminService(
         if (existing is not null)
             throw DomainException.Conflict("user.email_exists", $"Korisnik sa e-mail adresom '{email}' već postoji.");
 
-        foreach (var roleName in request.Roles)
-        {
-            if (!await roleManager.RoleExistsAsync(roleName))
-                throw DomainException.Validation("role.not_found", $"Uloga '{roleName}' ne postoji.");
-        }
+        await ValidateAssignableRolesAsync(request.Roles, ct);
+
+        var maxTenants = IsGlobalUserWriter
+            ? Math.Clamp(request.MaxTenantsAllowed, 1, 500)
+            : Math.Clamp(request.MaxTenantsAllowed, 1, 5);
 
         var user = new AppUser
         {
@@ -72,7 +102,8 @@ public sealed class AdminService(
             IsActive = true,
             MustChangePassword = true,
             IsLinkedToProfile = true,
-            MaxTenantsAllowed = Math.Clamp(request.MaxTenantsAllowed, 1, 500),
+            MaxTenantsAllowed = maxTenants,
+            CreatedByUserId = currentUser.UserId,
             CreatedAt = DateTimeOffset.UtcNow
         };
 
@@ -103,25 +134,34 @@ public sealed class AdminService(
         var user = await userManager.FindByIdAsync(userId.ToString())
             ?? throw DomainException.NotFound("user.not_found", "Korisnik nije pronađen.");
 
+        EnsureCanManageTargetUser(user);
+
         if (string.IsNullOrWhiteSpace(request.FullName))
             throw DomainException.Validation("user.invalid_name", "Ime i prezime korisnika je obavezno.");
 
-        foreach (var roleName in request.Roles)
-        {
-            if (!await roleManager.RoleExistsAsync(roleName))
-                throw DomainException.Validation("role.not_found", $"Uloga '{roleName}' ne postoji.");
-        }
+        await ValidateAssignableRolesAsync(request.Roles, ct);
 
         foreach (var ov in request.PermissionOverrides)
         {
             if (!permissionRegistry.Exists(ov.Permission))
                 throw DomainException.Validation("permission.unknown", $"Nepoznata permisija '{ov.Permission}'.");
+
+            if (!IsGlobalUserWriter)
+            {
+                if (PrivilegedGlobalPermissions.Contains(ov.Permission) || !currentUser.HasPermission(ov.Permission))
+                {
+                    throw DomainException.Forbidden(
+                        "admin.permission_escalation_denied",
+                        $"Nemate dozvolu da dodjeljujete ili mijenjate permisiju '{ov.Permission}'.");
+                }
+            }
         }
 
         user.FullName = request.FullName.Trim();
         user.IsActive = request.IsActive;
         user.MustChangePassword = request.MustChangePassword;
-        user.MaxTenantsAllowed = Math.Clamp(request.MaxTenantsAllowed, 1, 500);
+        if (IsGlobalUserWriter)
+            user.MaxTenantsAllowed = Math.Clamp(request.MaxTenantsAllowed, 1, 500);
 
         var updateRes = await userManager.UpdateAsync(user);
         if (!updateRes.Succeeded)
@@ -134,22 +174,25 @@ public sealed class AdminService(
         if (toRemove.Count > 0) await userManager.RemoveFromRolesAsync(user, toRemove);
         if (toAdd.Count > 0) await userManager.AddToRolesAsync(user, toAdd);
 
-        var existingOverrides = await db.UserPermissionOverrides
-            .Where(o => o.UserId == userId)
-            .ToListAsync(ct);
-        db.UserPermissionOverrides.RemoveRange(existingOverrides);
-
-        foreach (var ov in request.PermissionOverrides.DistinctBy(x => x.Permission, StringComparer.Ordinal))
+        if (IsGlobalUserWriter)
         {
-            db.UserPermissionOverrides.Add(new UserPermissionOverride
-            {
-                UserId = userId,
-                Permission = ov.Permission,
-                IsGranted = ov.IsGranted
-            });
-        }
+            var existingOverrides = await db.UserPermissionOverrides
+                .Where(o => o.UserId == userId)
+                .ToListAsync(ct);
+            db.UserPermissionOverrides.RemoveRange(existingOverrides);
 
-        await db.SaveChangesAsync(ct);
+            foreach (var ov in request.PermissionOverrides.DistinctBy(x => x.Permission, StringComparer.Ordinal))
+            {
+                db.UserPermissionOverrides.Add(new UserPermissionOverride
+                {
+                    UserId = userId,
+                    Permission = ov.Permission,
+                    IsGranted = ov.IsGranted
+                });
+            }
+
+            await db.SaveChangesAsync(ct);
+        }
 
         await audit.WriteAsync(
             "core",
@@ -166,13 +209,19 @@ public sealed class AdminService(
     {
         using (rlsBypass.BeginBypass())
         {
-            var userExists = await db.Users.AnyAsync(u => u.Id == userId, ct);
-            if (!userExists)
-                throw DomainException.NotFound("user.not_found", "Korisnik nije pronađen.");
+            var targetUser = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct)
+                ?? throw DomainException.NotFound("user.not_found", "Korisnik nije pronađen.");
+
+            EnsureCanManageTargetUser(targetUser);
 
             var tenantExists = await db.Tenants.AnyAsync(t => t.Id == request.TenantId, ct);
             if (!tenantExists)
                 throw DomainException.NotFound("tenant.not_found", "Firma nije pronađena.");
+
+            if (!IsGlobalUserWriter)
+            {
+                await EnsureCallerOwnsTenantAsync(request.TenantId, ct);
+            }
 
             var existing = await db.UserTenantAccesses
                 .FirstOrDefaultAsync(x => x.UserId == userId && x.TenantId == request.TenantId, ct);
@@ -211,6 +260,16 @@ public sealed class AdminService(
     {
         using (rlsBypass.BeginBypass())
         {
+            var targetUser = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct)
+                ?? throw DomainException.NotFound("user.not_found", "Korisnik nije pronađen.");
+
+            EnsureCanManageTargetUser(targetUser);
+
+            if (!IsGlobalUserWriter)
+            {
+                await EnsureCallerOwnsTenantAsync(tenantId, ct);
+            }
+
             var existing = await db.UserTenantAccesses
                 .FirstOrDefaultAsync(x => x.UserId == userId && x.TenantId == tenantId, ct)
                 ?? throw DomainException.NotFound("assignment.not_found", "Dodjela firme korisniku nije pronađena.");
@@ -237,13 +296,83 @@ public sealed class AdminService(
             .OrderBy(r => r.Name)
             .ToListAsync(ct);
 
-        return roles.Select(r => new RoleDto(
+        IEnumerable<AppRole> visible = roles;
+        if (!IsGlobalRoleManager)
+        {
+            // Administrator firme vidi samo uloge nižeg ranga koje smije dodijeliti svojim korisnicima
+            visible = roles.Where(IsRoleAssignableByCompanyAdmin);
+        }
+
+        return visible.Select(r => new RoleDto(
             r.Id,
             r.Name ?? string.Empty,
             r.Description,
             r.IsSystem,
             r.RolePermissions.Select(p => p.Permission).OrderBy(p => p, StringComparer.Ordinal).ToList()))
             .ToList();
+    }
+
+    private void EnsureCanManageTargetUser(AppUser targetUser)
+    {
+        if (IsGlobalUserWriter)
+            return;
+
+        if (!currentUser.UserId.HasValue || targetUser.CreatedByUserId != currentUser.UserId.Value)
+        {
+            throw DomainException.Forbidden(
+                "admin.user_out_of_scope",
+                "Možete upravljati isključivo korisnicima koje ste sami kreirali.");
+        }
+    }
+
+    private async Task EnsureCallerOwnsTenantAsync(Guid tenantId, CancellationToken ct)
+    {
+        if (!currentUser.UserId.HasValue)
+            throw DomainException.Forbidden("admin.tenant_out_of_scope", "Nemate pravo dodjele ove firme.");
+
+        var ownsTenant = await db.UserTenantAccesses.AsNoTracking().AnyAsync(
+            x => x.UserId == currentUser.UserId.Value
+                 && x.TenantId == tenantId
+                 && x.AccessLevel == TenantAccessLevel.Full, ct);
+
+        if (!ownsTenant)
+        {
+            throw DomainException.Forbidden(
+                "admin.tenant_out_of_scope",
+                "Korisnicima možete dodjeljivati i uklanjati isključivo svoje firme.");
+        }
+    }
+
+    private async Task ValidateAssignableRolesAsync(IReadOnlyList<string> requestedRoles, CancellationToken ct)
+    {
+        var allRoles = await db.Roles
+            .AsNoTracking()
+            .Include(r => r.RolePermissions)
+            .ToListAsync(ct);
+
+        foreach (var roleName in requestedRoles)
+        {
+            var role = allRoles.FirstOrDefault(r => string.Equals(r.Name, roleName, StringComparison.OrdinalIgnoreCase));
+            if (role is null)
+                throw DomainException.Validation("role.not_found", $"Uloga '{roleName}' ne postoji.");
+
+            if (!IsGlobalUserWriter && !IsRoleAssignableByCompanyAdmin(role))
+            {
+                throw DomainException.Forbidden(
+                    "admin.role_escalation_denied",
+                    $"Nemate dozvolu da dodijelite ulogu '{role.Name}'. Možete dodjeljivati samo uloge nižeg ranga (npr. Računovođa, Pregledač).");
+            }
+        }
+    }
+
+    private bool IsRoleAssignableByCompanyAdmin(AppRole role)
+    {
+        var perms = role.RolePermissions.Select(p => p.Permission).ToList();
+        if (perms.Any(p => PrivilegedGlobalPermissions.Contains(p)))
+            return false;
+
+        // Administrator firme ne smije dodijeliti ulogu koja sadrži permisiju koju ni sam nema
+        return perms.All(p => currentUser.HasPermission(p));
     }
 
     public async Task<RoleDto> CreateRoleAsync(SaveRoleRequest request, CancellationToken ct = default)

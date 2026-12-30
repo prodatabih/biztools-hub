@@ -212,8 +212,8 @@ export function AiSettingsPage() {
     <div className="space-y-4">
       <Card>
         <CardHeader
-          title="AI postavke"
-          description="Odaberite AI provajdera, unesite API ključ i izaberite neki od trenutno dostupnih modela."
+          title="AI postavke (zajednički AI)"
+          description="Globalni API ključ platforme za firme kojima odobrite zajednički AI. Svaka firma može unijeti i vlastiti ključ na ekranu Firme i moduli."
           actions={
             data ? (
               <Badge tone={data.isEffectiveConfigured ? 'good' : 'warn'}>

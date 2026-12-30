@@ -22,6 +22,8 @@ export const CorePermissions = {
 
   AdminUsersRead: 'admin.users.read',
   AdminUsersWrite: 'admin.users.write',
+  AdminOwnUsersRead: 'admin.own_users.read',
+  AdminOwnUsersWrite: 'admin.own_users.write',
   AdminRolesRead: 'admin.roles.read',
   AdminRolesWrite: 'admin.roles.write',
 

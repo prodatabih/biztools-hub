@@ -444,14 +444,14 @@ public sealed class McpAdminTools(
     IAdminService adminService)
 {
     [McpMirrors(typeof(AdminController), nameof(AdminController.ListUsers))]
-    [HasPermission(CorePermissions.AdminUsersRead)]
+    [HasAnyPermission(CorePermissions.AdminUsersRead, CorePermissions.AdminOwnUsersRead)]
     [McpServerTool(Name = "korisnici", ReadOnly = true, Title = "Korisnici")]
-    [Description("Vraća popis svih korisnika, njihovih uloga, pojedinačnih override permisija i dodijeljenih firmi.")]
+    [Description("Vraća popis korisnika (svih za glavnog administratora ili vlastitih za administratora firme), njihovih uloga i dodijeljenih firmi.")]
     public Task<string> Korisnici(CancellationToken ct = default) =>
         runner.RunAsync("korisnici", null, () => adminService.ListUsersAsync(ct), ct);
 
     [McpMirrors(typeof(AdminController), nameof(AdminController.CreateUser))]
-    [HasPermission(CorePermissions.AdminUsersWrite)]
+    [HasAnyPermission(CorePermissions.AdminUsersWrite, CorePermissions.AdminOwnUsersWrite)]
     [McpServerTool(Name = "kreiraj_korisnika", ReadOnly = false, Title = "Kreiraj korisnika")]
     [Description("Kreira novog korisnika sa privremenom lozinkom (obavezna promjena pri prvoj prijavi). Prije poziva pokaži korisniku e-mail, ime i uloge i traži izričitu potvrdu.")]
     public Task<string> KreirajKorisnika(
@@ -465,7 +465,7 @@ public sealed class McpAdminTools(
             adminService.CreateUserAsync(new CreateAdminUserRequest(email, imeIPrezime, privremenaLozinka, uloge, maksFirmi), ct), ct);
 
     [McpMirrors(typeof(AdminController), nameof(AdminController.UpdateUser))]
-    [HasPermission(CorePermissions.AdminUsersWrite)]
+    [HasAnyPermission(CorePermissions.AdminUsersWrite, CorePermissions.AdminOwnUsersWrite)]
     [McpServerTool(Name = "izmijeni_korisnika", ReadOnly = false, Title = "Izmijeni korisnika")]
     [Description("Ažurira status, uloge i kvotu firmi postojećeg korisnika. Prije poziva pokaži korisniku tačne promjene i traži izričitu potvrdu.")]
     public Task<string> IzmijeniKorisnika(
@@ -480,7 +480,7 @@ public sealed class McpAdminTools(
             adminService.UpdateUserAsync(korisnikId, new UpdateAdminUserRequest(imeIPrezime, aktivan, obaveznaPromjenaLozinke, maksFirmi, uloge, []), ct), ct);
 
     [McpMirrors(typeof(AdminController), nameof(AdminController.AssignTenant))]
-    [HasPermission(CorePermissions.AdminUsersWrite)]
+    [HasAnyPermission(CorePermissions.AdminUsersWrite, CorePermissions.AdminOwnUsersWrite)]
     [McpServerTool(Name = "dodijeli_firmu_korisniku", ReadOnly = false, Title = "Dodijeli firmu korisniku")]
     [Description("Dodjeljuje korisniku pristup firmi (ReadOnly ili Full, uz opciono ograničenje fiskalne godine). Prije poziva pokaži korisniku detalje dodjele i traži izričitu potvrdu.")]
     public Task<string> DodijeliFirmuKorisniku(
@@ -493,7 +493,7 @@ public sealed class McpAdminTools(
             adminService.AssignTenantAsync(korisnikId, new AssignUserTenantRequest(firmaId, nivoPristupa, dozvoljenaGodina), ct), ct);
 
     [McpMirrors(typeof(AdminController), nameof(AdminController.RemoveTenantAssignment))]
-    [HasPermission(CorePermissions.AdminUsersWrite)]
+    [HasAnyPermission(CorePermissions.AdminUsersWrite, CorePermissions.AdminOwnUsersWrite)]
     [McpServerTool(Name = "ukloni_firmu_korisniku", ReadOnly = false, Destructive = true, Title = "Ukloni pristup firmi")]
     [Description("Uklanja korisniku pristup odabranoj firmi. Prije poziva pokaži korisniku o kojem korisniku i firmi se radi i traži izričitu potvrdu.")]
     public Task<string> UkloniFirmuKorisniku(

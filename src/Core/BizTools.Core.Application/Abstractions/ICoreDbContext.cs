@@ -28,6 +28,7 @@ public interface ICoreDbContext
     DbSet<McpOAuthAuthorizationCode> McpOAuthAuthorizationCodes { get; }
     DbSet<McpOAuthRefreshToken> McpOAuthRefreshTokens { get; }
     DbSet<AiPlatformSetting> AiPlatformSettings { get; }
+    DbSet<TenantAiSetting> TenantAiSettings { get; }
     DbSet<AiChatSession> AiChatSessions { get; }
     DbSet<AiChatMessage> AiChatMessages { get; }
 

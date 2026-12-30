@@ -189,6 +189,9 @@ namespace BizTools.Core.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("CreatedByUserId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Email")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
@@ -250,6 +253,8 @@ namespace BizTools.Core.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(256)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("CreatedByUserId");
 
                     b.HasIndex("NormalizedEmail")
                         .HasDatabaseName("EmailIndex");
@@ -1031,6 +1036,50 @@ namespace BizTools.Core.Infrastructure.Persistence.Migrations
                     b.ToTable("tenants", "core");
                 });
 
+            modelBuilder.Entity("BizTools.Core.Domain.Entities.TenantAiSetting", b =>
+                {
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("AllowSharedPlatformAi")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("ApiKeyLast4")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("BaseUrl")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("EncryptedApiKey")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<bool>("IsChatEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("Model")
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)");
+
+                    b.Property<string>("Provider")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UpdatedByEmail")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.HasKey("TenantId");
+
+                    b.ToTable("tenant_ai_settings", "core");
+                });
+
             modelBuilder.Entity("BizTools.Core.Domain.Entities.TenantModuleEntitlement", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1277,6 +1326,17 @@ namespace BizTools.Core.Infrastructure.Persistence.Migrations
                         .IsRequired();
 
                     b.Navigation("Role");
+                });
+
+            modelBuilder.Entity("BizTools.Core.Domain.Entities.TenantAiSetting", b =>
+                {
+                    b.HasOne("BizTools.Core.Domain.Entities.Tenant", "Tenant")
+                        .WithOne()
+                        .HasForeignKey("BizTools.Core.Domain.Entities.TenantAiSetting", "TenantId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Tenant");
                 });
 
             modelBuilder.Entity("BizTools.Core.Domain.Entities.TenantModuleEntitlement", b =>

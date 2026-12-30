@@ -30,6 +30,7 @@ import {
   Th,
   Toolbar
 } from '../components/ui';
+import { TenantAiModal } from '../components/TenantAiModal';
 
 export function TenantsPage() {
   const queryClient = useQueryClient();
@@ -43,6 +44,7 @@ export function TenantsPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<TenantSummary | null>(null);
   const [modulesTenant, setModulesTenant] = useState<TenantSummary | null>(null);
+  const [aiTenant, setAiTenant] = useState<TenantSummary | null>(null);
   const [pendingToggle, setPendingToggle] = useState<{ moduleKey: string; nextEnabled: boolean } | null>(null);
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
 
@@ -239,6 +241,11 @@ export function TenantsPage() {
                   </Td>
                   <Td align="right">
                     <div className="inline-flex items-center gap-1.5">
+                      {canWrite && (
+                        <Button variant="ghost" onClick={() => setAiTenant(t)}>
+                          AI podešenja
+                        </Button>
+                      )}
                       <Button variant="ghost" onClick={() => setModulesTenant(t)}>
                         Moduli
                       </Button>
@@ -376,6 +383,11 @@ export function TenantsPage() {
         busy={toggleModuleMutation.isPending}
         onConfirm={(reason) => toggleModuleMutation.mutate({ reason })}
         onCancel={() => setPendingToggle(null)}
+      />
+      <TenantAiModal
+        tenant={aiTenant}
+        onClose={() => setAiTenant(null)}
+        onSaved={(msg) => setNotice({ tone: 'good', text: msg })}
       />
     </div>
   );

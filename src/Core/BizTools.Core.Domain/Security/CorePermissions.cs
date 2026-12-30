@@ -38,6 +38,8 @@ public static class CorePermissions
     // Administracija korisnika i uloga (RBAC)
     public const string AdminUsersRead = "admin.users.read";
     public const string AdminUsersWrite = "admin.users.write";
+    public const string AdminOwnUsersRead = "admin.own_users.read";
+    public const string AdminOwnUsersWrite = "admin.own_users.write";
     public const string AdminRolesRead = "admin.roles.read";
     public const string AdminRolesWrite = "admin.roles.write";
 
@@ -67,6 +69,8 @@ public static class CorePermissions
         ModulesAllManage,
         AdminUsersRead,
         AdminUsersWrite,
+        AdminOwnUsersRead,
+        AdminOwnUsersWrite,
         AdminRolesRead,
         AdminRolesWrite,
         AuditAllRead,

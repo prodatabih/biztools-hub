@@ -41,20 +41,22 @@ public sealed class PlatformAiClient(
         bool IsChatEnabled,
         string Source);
 
-    public async Task<AiEffectiveConfigInfo> GetEffectiveConfigInfoAsync(CancellationToken ct = default)
+    public async Task<AiEffectiveConfigInfo> GetEffectiveConfigInfoAsync(Guid? tenantId = null, CancellationToken ct = default)
     {
-        var cfg = await ResolveConfigAsync(ct);
+        var cfg = await ResolveConfigAsync(tenantId, ct);
         var isConfigured = !string.Equals(cfg.Provider, "Mock", StringComparison.OrdinalIgnoreCase)
                            && !string.IsNullOrWhiteSpace(cfg.ApiKey);
         return new AiEffectiveConfigInfo(cfg.Provider, cfg.Model, isConfigured, cfg.IsChatEnabled, cfg.Source);
     }
 
-    public async Task<string> CompleteAsync(string systemPrompt, string userPrompt, CancellationToken ct = default)
+    public async Task<string> CompleteAsync(string systemPrompt, string userPrompt, Guid? tenantId = null, CancellationToken ct = default)
     {
-        var cfg = await ResolveConfigAsync(ct);
+        var cfg = await ResolveConfigAsync(tenantId, ct);
         if (string.Equals(cfg.Provider, "Mock", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(cfg.ApiKey))
         {
-            return $"[Mock AI odgovor] Primljen zahtjev dužine {userPrompt.Length} znakova. Konfigurišite AI provajdera i API ključ na ekranu AI postavke.";
+            return tenantId.HasValue
+                ? $"[AI nije konfigurisan za firmu] Unesite API ključ u postavkama firme ili zatražite odobrenje zajedničkog AI-ja. (Zahtjev dužine {userPrompt.Length} znakova.)"
+                : $"[Mock AI odgovor] Primljen zahtjev dužine {userPrompt.Length} znakova. Konfigurišite AI provajdera i API ključ na ekranu AI postavke.";
         }
 
         return cfg.Provider.ToLowerInvariant() switch
@@ -71,14 +73,17 @@ public sealed class PlatformAiClient(
         IReadOnlyList<AiConversationTurn> history,
         IReadOnlyList<AiToolDefinition> tools,
         Func<string, string, CancellationToken, Task<string>> executeToolAsync,
+        Guid? tenantId = null,
         CancellationToken ct = default)
     {
-        var cfg = await ResolveConfigAsync(ct);
+        var cfg = await ResolveConfigAsync(tenantId, ct);
         if (string.Equals(cfg.Provider, "Mock", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(cfg.ApiKey))
         {
             throw DomainException.PreconditionFailed(
                 "ai.not_configured",
-                "AI asistent još nije povezan sa API ključem. Administrator može unijeti Google Gemini, OpenAI ili Anthropic ključ na ekranu „AI postavke“.");
+                tenantId.HasValue
+                    ? "Za aktivnu firmu AI još nije uključen. U ekranu „Firme i moduli → AI podešenja“ unesite API ključ firme ili zatražite od glavnog administratora da uključi zajednički AI."
+                    : "AI asistent još nije povezan sa API ključem. Glavni administrator može unijeti Google Gemini, OpenAI ili Anthropic ključ na ekranu „AI postavke“.");
         }
 
         return cfg.Provider.ToLowerInvariant() switch
@@ -95,20 +100,19 @@ public sealed class PlatformAiClient(
         string? apiKeyOverride,
         string? model,
         string? baseUrl,
+        Guid? tenantId = null,
         CancellationToken ct = default)
     {
         var normalized = NormalizeProvider(provider);
         var effectiveModel = ResolveDefaultModel(normalized, model);
 
         if (normalized == "Mock")
-            return new AiConnectionTestResult(true, "Mock", "mock", "AI provajder je trenutno isključen (Mock režim).");
+            return new AiConnectionTestResult(true, "Mock", "mock", "AI provajder je trenutno isključen.");
 
         var resolvedKey = apiKeyOverride?.Trim();
         if (string.IsNullOrWhiteSpace(resolvedKey))
         {
-            var existing = await ResolveConfigAsync(ct);
-            if (string.Equals(existing.Provider, normalized, StringComparison.OrdinalIgnoreCase))
-                resolvedKey = existing.ApiKey;
+            resolvedKey = await ResolveOwnSavedApiKeyAsync(normalized, tenantId, ct);
         }
 
         if (string.IsNullOrWhiteSpace(resolvedKey))
@@ -137,6 +141,7 @@ public sealed class PlatformAiClient(
         string provider,
         string? apiKeyOverride,
         string? baseUrl,
+        Guid? tenantId = null,
         CancellationToken ct = default)
     {
         var normalized = NormalizeProvider(provider);
@@ -146,9 +151,7 @@ public sealed class PlatformAiClient(
         var resolvedKey = apiKeyOverride?.Trim();
         if (string.IsNullOrWhiteSpace(resolvedKey))
         {
-            var existing = await ResolveConfigAsync(ct);
-            if (string.Equals(existing.Provider, normalized, StringComparison.OrdinalIgnoreCase))
-                resolvedKey = existing.ApiKey;
+            resolvedKey = await ResolveOwnSavedApiKeyAsync(normalized, tenantId, ct);
         }
 
         if (string.IsNullOrWhiteSpace(resolvedKey))
@@ -200,7 +203,103 @@ public sealed class PlatformAiClient(
         }
     }
 
-    private async Task<ResolvedConfig> ResolveConfigAsync(CancellationToken ct)
+    private async Task<string?> ResolveOwnSavedApiKeyAsync(string normalizedProvider, Guid? tenantId, CancellationToken ct)
+    {
+        if (tenantId.HasValue)
+        {
+            try
+            {
+                using var scope = scopeFactory.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
+                var bypass = scope.ServiceProvider.GetRequiredService<IRlsBypassAccessor>();
+                using (bypass.BeginBypass())
+                {
+                    var ts = await db.TenantAiSettings
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(x => x.TenantId == tenantId.Value, ct);
+                    if (ts is not null &&
+                        string.Equals(NormalizeProvider(ts.Provider), normalizedProvider, StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(ts.EncryptedApiKey))
+                    {
+                        return TryUnprotect(ts.EncryptedApiKey);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "Čitanje tenant_ai_settings za {TenantId} nije uspjelo.", tenantId);
+            }
+            return null;
+        }
+
+        var shared = await ResolveSharedPlatformConfigAsync(ct);
+        return string.Equals(shared.Provider, normalizedProvider, StringComparison.OrdinalIgnoreCase)
+            ? shared.ApiKey
+            : null;
+    }
+
+    private async Task<ResolvedConfig> ResolveConfigAsync(Guid? tenantId, CancellationToken ct)
+    {
+        if (tenantId.HasValue)
+        {
+            TenantAiSetting? ts = null;
+            try
+            {
+                using var scope = scopeFactory.CreateScope();
+                var db = scope.ServiceProvider.GetRequiredService<CoreDbContext>();
+                var bypass = scope.ServiceProvider.GetRequiredService<IRlsBypassAccessor>();
+                using (bypass.BeginBypass())
+                {
+                    ts = await db.TenantAiSettings
+                        .AsNoTracking()
+                        .FirstOrDefaultAsync(x => x.TenantId == tenantId.Value, ct);
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogDebug(ex, "Čitanje core.tenant_ai_settings nije uspjelo za {TenantId}.", tenantId);
+            }
+
+            // 1. Vlastiti API ključ firme ima najveći prioritet
+            if (ts is not null)
+            {
+                var tenantProvider = NormalizeProvider(ts.Provider);
+                var tenantKey = TryUnprotect(ts.EncryptedApiKey);
+                if (!string.Equals(tenantProvider, "Mock", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(tenantKey))
+                {
+                    return new ResolvedConfig(
+                        tenantProvider,
+                        tenantKey,
+                        ResolveDefaultModel(tenantProvider, ts.Model),
+                        ts.BaseUrl,
+                        ts.IsChatEnabled,
+                        "Tenant");
+                }
+            }
+
+            // 2. Zajednički platformski AI — isključivo ako je Glavni administrator uključio AllowSharedPlatformAi za ovu firmu
+            if (ts?.AllowSharedPlatformAi == true)
+            {
+                var shared = await ResolveSharedPlatformConfigAsync(ct);
+                if (!string.Equals(shared.Provider, "Mock", StringComparison.OrdinalIgnoreCase) &&
+                    !string.IsNullOrWhiteSpace(shared.ApiKey))
+                {
+                    return shared with
+                    {
+                        IsChatEnabled = shared.IsChatEnabled && ts.IsChatEnabled,
+                        Source = "SharedPlatform"
+                    };
+                }
+            }
+
+            return new ResolvedConfig("Mock", null, "mock", null, ts?.IsChatEnabled ?? true, "TenantNotConfigured");
+        }
+
+        return await ResolveSharedPlatformConfigAsync(ct);
+    }
+
+    private async Task<ResolvedConfig> ResolveSharedPlatformConfigAsync(CancellationToken ct)
     {
         AiPlatformSetting? dbSetting = null;
         try
@@ -223,19 +322,7 @@ public sealed class PlatformAiClient(
         if (dbSetting is not null)
         {
             var provider = NormalizeProvider(dbSetting.Provider);
-            string? decryptedKey = null;
-            if (!string.IsNullOrWhiteSpace(dbSetting.EncryptedApiKey))
-            {
-                try
-                {
-                    decryptedKey = Protector.Unprotect(dbSetting.EncryptedApiKey);
-                }
-                catch (Exception ex)
-                {
-                    logger.LogWarning(ex, "Dešifrovanje AI API ključa iz baze nije uspjelo.");
-                }
-            }
-
+            var decryptedKey = TryUnprotect(dbSetting.EncryptedApiKey);
             if (!string.Equals(provider, "Mock", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(decryptedKey))
             {
                 return new ResolvedConfig(
@@ -260,6 +347,21 @@ public sealed class PlatformAiClient(
         }
 
         return new ResolvedConfig("Mock", null, "mock", null, chatEnabled, "Mock");
+    }
+
+    private string? TryUnprotect(string? encrypted)
+    {
+        if (string.IsNullOrWhiteSpace(encrypted))
+            return null;
+        try
+        {
+            return Protector.Unprotect(encrypted);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Dešifrovanje AI API ključa iz baze nije uspjelo.");
+            return null;
+        }
     }
 
     // ─── GEMINI (generateContent + functionDeclarations) ──────────────────────────────────

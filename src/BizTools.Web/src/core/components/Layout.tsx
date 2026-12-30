@@ -48,7 +48,7 @@ const CORE_NAV_ITEMS: NavItem[] = [
     group: 'Sistem',
     label: 'Korisnici i uloge',
     to: '/administracija',
-    permissions: [CorePermissions.AdminUsersRead, CorePermissions.AdminRolesRead]
+    permissions: [CorePermissions.AdminUsersRead, CorePermissions.AdminOwnUsersRead, CorePermissions.AdminRolesRead]
   },
   {
     group: 'Sistem',
@@ -107,11 +107,21 @@ export function Layout({ children }: { children: ReactNode }) {
       all.push({ group: 'Podrška', label: 'Pregled dizajna', to: '/dizajn', alwaysVisible: true });
     }
 
-    return all.filter((item) => {
-      if (item.alwaysVisible) return true;
-      if (!item.permissions || item.permissions.length === 0) return true;
-      return hasAnyPermission(...item.permissions);
-    });
+    return all
+      .filter((item) => {
+        if (item.alwaysVisible) return true;
+        if (!item.permissions || item.permissions.length === 0) return true;
+        return hasAnyPermission(...item.permissions);
+      })
+      .map((item) => {
+        if (
+          item.to === '/administracija' &&
+          !hasAnyPermission(CorePermissions.AdminUsersRead, CorePermissions.AdminUsersWrite)
+        ) {
+          return { ...item, label: 'Moji korisnici' };
+        }
+        return item;
+      });
   }, [hasAnyPermission, isModuleEnabled]);
 
   const groupedNav = useMemo(() => {

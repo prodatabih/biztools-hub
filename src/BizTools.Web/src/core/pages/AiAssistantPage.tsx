@@ -16,11 +16,12 @@ const STARTER_PROMPTS = [
 ];
 
 export function AiAssistantPage() {
-  const { hasPermission } = useAuth();
+  const { hasPermission, hasAnyPermission } = useAuth();
   const { activeTenant } = useTenant();
   const queryClient = useQueryClient();
 
-  const canConfigureAi = hasPermission(CorePermissions.AdminUsersWrite);
+  const canConfigureGlobalAi = hasPermission(CorePermissions.AdminUsersWrite);
+  const canConfigureTenantAi = hasAnyPermission(CorePermissions.TenantsAssignedWrite, CorePermissions.TenantsAllWrite);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -115,24 +116,32 @@ export function AiAssistantPage() {
   return (
     <div className="space-y-4">
       {status && !status.isConfigured && (
-        <Notice tone="warn" title="AI asistent još nije povezan">
+        <Notice tone="warn" title="AI asistent nije podešen za aktivnu firmu">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span>
-              Da biste koristili ugrađeni AI asistent sa svakog uređaja, potrebno je unijeti Google Gemini (ili OpenAI /
-              Anthropic) API ključ.
+              {activeTenant
+                ? `Za firmu "${activeTenant.name}" još nije unesen vlastiti AI API ključ niti je odobren zajednički AI.`
+                : 'Odaberite aktivnu firmu na Komandnoj tabli i podesite AI ključ u postavkama firme.'}
             </span>
-            {canConfigureAi && (
-              <Link to="/ai-postavke">
-                <Button variant="primary">Otvori AI postavke</Button>
-              </Link>
-            )}
+            <div className="flex flex-wrap gap-2">
+              {canConfigureTenantAi && (
+                <Link to="/firme">
+                  <Button variant="primary">AI podešenja firme</Button>
+                </Link>
+              )}
+              {canConfigureGlobalAi && (
+                <Link to="/ai-postavke">
+                  <Button variant="secondary">Zajednički AI</Button>
+                </Link>
+              )}
+            </div>
           </div>
         </Notice>
       )}
 
       {status && status.isConfigured && !status.isChatEnabled && (
         <Notice tone="warn" title="AI asistent je isključen">
-          Administrator je privremeno isključio ugrađeni chat u AI postavkama.
+          Ugrađeni AI asistent je privremeno isključen u postavkama.
         </Notice>
       )}
 
@@ -210,7 +219,13 @@ export function AiAssistantPage() {
                 </Button>
                 {status?.isConfigured && (
                   <Badge tone="good">
-                    {status.provider} · {status.usedToday}/{status.dailyLimit} danas
+                    {status.provider}
+                    {status.source === 'Tenant'
+                      ? ' · Vlastiti AI'
+                      : status.source === 'SharedPlatform'
+                        ? ' · Zajednički AI'
+                        : ''}{' '}
+                    · {status.usedToday}/{status.dailyLimit} danas
                   </Badge>
                 )}
               </div>
@@ -290,7 +305,7 @@ export function AiAssistantPage() {
                 placeholder={
                   status?.isConfigured
                     ? 'Postavite pitanje… (Enter za slanje, Shift+Enter za novi red)'
-                    : 'Prvo povežite API ključ na ekranu AI postavke…'
+                    : 'AI nije podešen za aktivnu firmu — otvorite Firme i moduli → AI podešenja…'
                 }
                 className="flex-1 resize-none rounded border border-rule-strong bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:border-accent focus:outline-none disabled:opacity-60"
               />

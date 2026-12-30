@@ -17,6 +17,7 @@ public interface IBilansTenantScope
     Task<bool> CanAccessTenantAsync(Guid tenantId, CancellationToken ct = default);
     Task EnsureModuleEnabledAsync(Guid tenantId, CancellationToken ct = default);
     Task<int?> GetAllowedFiscalYearAsync(Guid tenantId, CancellationToken ct = default);
+    Guid? ActiveTenantId { get; }
     Task<TenantHeaderDto> GetTenantHeaderAsync(Guid tenantId, CancellationToken ct = default);
 }
 
@@ -25,6 +26,8 @@ public sealed class BilansTenantScopeAdapter(
     IModuleEntitlementService entitlements,
     ICurrentUser currentUser) : IBilansTenantScope
 {
+    public Guid? ActiveTenantId { get; private set; }
+
     public Task<BilansTenantScope> GetScopeAsync(CancellationToken ct = default) =>
         Task.FromResult(new BilansTenantScope(currentUser.HasAllTenantsAccess(), currentUser.AllowedTenantIds));
 
@@ -40,6 +43,7 @@ public sealed class BilansTenantScopeAdapter(
         }
 
         await EnsureModuleEnabledAsync(tenantId, ct);
+        ActiveTenantId = tenantId;
         return true;
     }
 
@@ -47,6 +51,7 @@ public sealed class BilansTenantScopeAdapter(
     {
         if (!await entitlements.IsModuleEnabledAsync(tenantId, BilansPermissions.ModuleKey, ct))
             throw DomainException.Forbidden("module.disabled", "Modul 'Analiza bilansa i BI/Kontroling' nije uključen za ovu firmu.");
+        ActiveTenantId = tenantId;
     }
 
     public Task<int?> GetAllowedFiscalYearAsync(Guid tenantId, CancellationToken ct = default) =>

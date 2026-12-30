@@ -8,15 +8,16 @@ namespace BizTools.Core.Contracts.Platform;
 /// </summary>
 public interface IPlatformAiClient
 {
-    Task<AiEffectiveConfigInfo> GetEffectiveConfigInfoAsync(CancellationToken ct = default);
+    Task<AiEffectiveConfigInfo> GetEffectiveConfigInfoAsync(Guid? tenantId = null, CancellationToken ct = default);
 
-    Task<string> CompleteAsync(string systemPrompt, string userPrompt, CancellationToken ct = default);
+    Task<string> CompleteAsync(string systemPrompt, string userPrompt, Guid? tenantId = null, CancellationToken ct = default);
 
     Task<AiChatCompletionResult> ChatWithToolsAsync(
         string systemPrompt,
         IReadOnlyList<AiConversationTurn> history,
         IReadOnlyList<AiToolDefinition> tools,
         Func<string, string, CancellationToken, Task<string>> executeToolAsync,
+        Guid? tenantId = null,
         CancellationToken ct = default);
 
     Task<AiConnectionTestResult> TestConnectionAsync(
@@ -24,12 +25,14 @@ public interface IPlatformAiClient
         string? apiKeyOverride,
         string? model,
         string? baseUrl,
+        Guid? tenantId = null,
         CancellationToken ct = default);
 
     Task<AiModelsListResult> ListModelsAsync(
         string provider,
         string? apiKeyOverride,
         string? baseUrl,
+        Guid? tenantId = null,
         CancellationToken ct = default);
 }
 
@@ -38,7 +41,7 @@ public sealed record AiEffectiveConfigInfo(
     string Model,
     bool IsConfigured,
     bool IsChatEnabled,
-    string Source); // "Database" | "Environment" | "Mock"
+    string Source); // "Tenant" | "SharedPlatform" | "Database" | "Environment" | "TenantNotConfigured" | "Mock"
 
 public sealed record AiConversationTurn(
     string Role, // "user" | "assistant"

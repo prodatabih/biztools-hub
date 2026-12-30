@@ -76,6 +76,24 @@ public sealed class AiPlatformSetting
 }
 
 /// <summary>
+/// AI podešenja na nivou pojedinačne firme (vlastiti šifrovani API ključ i model, te odobrenje zajedničkog AI-ja od Glavnog administratora).
+/// </summary>
+public sealed class TenantAiSetting
+{
+    public Guid TenantId { get; set; }
+    public Tenant Tenant { get; set; } = null!;
+    public string Provider { get; set; } = "Mock"; // Mock | Gemini | OpenAI | Anthropic
+    public string? EncryptedApiKey { get; set; }
+    public string? ApiKeyLast4 { get; set; }
+    public string? Model { get; set; }
+    public string? BaseUrl { get; set; }
+    public bool IsChatEnabled { get; set; } = true;
+    public bool AllowSharedPlatformAi { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public string? UpdatedByEmail { get; set; }
+}
+
+/// <summary>
 /// Sesija ugrađenog AI asistenta (sinhronizovana po korisniku na svim uređajima).
 /// </summary>
 public sealed class AiChatSession

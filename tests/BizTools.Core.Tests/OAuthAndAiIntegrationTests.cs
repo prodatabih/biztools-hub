@@ -229,6 +229,381 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
             DailyMessageLimitPerUser: 100));
     }
 
+    [Fact]
+    public async Task PerTenantAiSettings_HierarchyAndSharedPlatformToggle_WorksEndToEnd()
+    {
+        var adminPwd = await EnsureAdminPasswordReadyAsync();
+        using var adminClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+
+        var loginResp = await adminClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = "admin@biztools.ba",
+            password = adminPwd,
+            rememberMe = false
+        });
+        Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
+
+        try
+        {
+            // 1. Glavni admin postavi zajednički AI platforme
+            var saveGlobal = await adminClient.PutAsJsonAsync("/api/v1/admin/ai-settings", new SaveAiSettingsRequest(
+                Provider: "Gemini",
+                ApiKey: "AIzaSySharedPlatformKey999900001111",
+                ClearApiKey: false,
+                Model: "gemini-helium",
+                BaseUrl: null,
+                IsChatEnabled: true,
+                DailyMessageLimitPerUser: 100));
+            Assert.Equal(HttpStatusCode.OK, saveGlobal.StatusCode);
+
+            // 2. Nova firma po defaultu NEMA pravo na zajednički AI niti vlastiti ključ
+            var codeSuffix = Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
+            var createTenant = await adminClient.PostAsJsonAsync("/api/v1/tenants", new
+            {
+                code = $"AIT{codeSuffix}",
+                name = $"AI Test Firma {codeSuffix} d.o.o.",
+                taxIdJib = $"420091{Random.Shared.Next(1000000, 9999999)}",
+                jurisdiction = "FBiH",
+                sizeCategory = "Small",
+                isVatPayer = true,
+                currency = "BAM"
+            });
+            Assert.Equal(HttpStatusCode.Created, createTenant.StatusCode);
+            var tenantJson = await createTenant.Content.ReadFromJsonAsync<JsonElement>();
+            var tenantId = tenantJson.GetProperty("id").GetGuid();
+
+            var initialSettings = await adminClient.GetFromJsonAsync<TenantAiSettingsDto>(
+                $"/api/v1/tenants/{tenantId}/ai-settings", JsonOpts);
+            Assert.NotNull(initialSettings);
+            Assert.False(initialSettings!.AllowSharedPlatformAi);
+            Assert.True(initialSettings.CanManageSharedPlatformAi);
+            Assert.True(initialSettings.SharedPlatformAiAvailable);
+            Assert.False(initialSettings.IsEffectiveConfigured);
+            Assert.Equal("TenantNotConfigured", initialSettings.EffectiveSource);
+
+            var initialStatus = await adminClient.GetFromJsonAsync<JsonElement>(
+                $"/api/v1/ai/chat/status?tenantId={tenantId}");
+            Assert.False(initialStatus.GetProperty("isConfigured").GetBoolean());
+            Assert.Equal("TenantNotConfigured", initialStatus.GetProperty("source").GetString());
+
+            // 3. Glavni admin odobri zajednički AI ovoj firmi -> postaje SharedPlatform
+            var enableShared = await adminClient.PutAsJsonAsync(
+                $"/api/v1/tenants/{tenantId}/ai-settings",
+                new SaveTenantAiSettingsRequest(
+                    Provider: "Mock",
+                    ApiKey: null,
+                    ClearApiKey: false,
+                    Model: null,
+                    BaseUrl: null,
+                    IsChatEnabled: true,
+                    AllowSharedPlatformAi: true));
+            Assert.Equal(HttpStatusCode.OK, enableShared.StatusCode);
+            var sharedDto = await enableShared.Content.ReadFromJsonAsync<TenantAiSettingsDto>(JsonOpts);
+            Assert.True(sharedDto!.AllowSharedPlatformAi);
+            Assert.True(sharedDto.IsEffectiveConfigured);
+            Assert.Equal("SharedPlatform", sharedDto.EffectiveSource);
+            Assert.Equal("Gemini", sharedDto.EffectiveProvider);
+
+            var sharedStatus = await adminClient.GetFromJsonAsync<JsonElement>(
+                $"/api/v1/ai/chat/status?tenantId={tenantId}");
+            Assert.True(sharedStatus.GetProperty("isConfigured").GetBoolean());
+            Assert.Equal("SharedPlatform", sharedStatus.GetProperty("source").GetString());
+
+            // 4. Firma unese vlastiti API ključ -> ima prioritet nad zajedničkim AI
+            var saveOwn = await adminClient.PutAsJsonAsync(
+                $"/api/v1/tenants/{tenantId}/ai-settings",
+                new SaveTenantAiSettingsRequest(
+                    Provider: "OpenAI",
+                    ApiKey: "sk-tenant-own-secret-key-123456WXYZ",
+                    ClearApiKey: false,
+                    Model: "gpt-4.1-mini",
+                    BaseUrl: null,
+                    IsChatEnabled: true,
+                    AllowSharedPlatformAi: true));
+            Assert.Equal(HttpStatusCode.OK, saveOwn.StatusCode);
+            var ownDto = await saveOwn.Content.ReadFromJsonAsync<TenantAiSettingsDto>(JsonOpts);
+            Assert.True(ownDto!.HasSavedApiKey);
+            Assert.Equal("••••••WXYZ", ownDto.ApiKeyMasked);
+            Assert.Equal("Tenant", ownDto.EffectiveSource);
+            Assert.Equal("OpenAI", ownDto.EffectiveProvider);
+            Assert.Equal("gpt-4.1-mini", ownDto.EffectiveModel);
+
+            var rawTenantJson = await adminClient.GetStringAsync($"/api/v1/tenants/{tenantId}/ai-settings");
+            Assert.DoesNotContain("sk-tenant-own-secret", rawTenantJson);
+
+            var ownStatus = await adminClient.GetFromJsonAsync<JsonElement>(
+                $"/api/v1/ai/chat/status?tenantId={tenantId}");
+            Assert.True(ownStatus.GetProperty("isConfigured").GetBoolean());
+            Assert.Equal("Tenant", ownStatus.GetProperty("source").GetString());
+            Assert.Equal("OpenAI", ownStatus.GetProperty("provider").GetString());
+        }
+        finally
+        {
+            await adminClient.PutAsJsonAsync("/api/v1/admin/ai-settings", new SaveAiSettingsRequest(
+                Provider: "Mock",
+                ApiKey: null,
+                ClearApiKey: true,
+                Model: null,
+                BaseUrl: null,
+                IsChatEnabled: true,
+                DailyMessageLimitPerUser: 100));
+        }
+    }
+
+    [Fact]
+    public async Task ThreeTierAdminHierarchy_CompanyAdminIsolation_AiRbac_AndMcpTokenIsolation_WorkEndToEnd()
+    {
+        var adminPwd = await EnsureAdminPasswordReadyAsync();
+        using var globalAdminClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+
+        var globalLogin = await globalAdminClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = "admin@biztools.ba",
+            password = adminPwd,
+            rememberMe = false
+        });
+        Assert.Equal(HttpStatusCode.OK, globalLogin.StatusCode);
+
+        var suffix = Guid.NewGuid().ToString("N")[..6].ToLowerInvariant();
+
+        // 1. Glavni administrator otvara tuđu firmu (koju Administrator firme NE smije vidjeti ni dodjeljivati)
+        var foreignTenantResp = await globalAdminClient.PostAsJsonAsync("/api/v1/tenants", new
+        {
+            code = $"TUD{suffix.ToUpperInvariant()}",
+            name = $"Tuđa Firma {suffix} d.o.o.",
+            taxIdJib = $"420088{Random.Shared.Next(1000000, 9999999)}",
+            jurisdiction = "FBiH",
+            sizeCategory = "Small",
+            isVatPayer = true,
+            currency = "BAM"
+        });
+        Assert.Equal(HttpStatusCode.Created, foreignTenantResp.StatusCode);
+        var foreignTenantId = (await foreignTenantResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var globalUsers = await globalAdminClient.GetFromJsonAsync<JsonElement>("/api/v1/admin/users");
+        var globalAdminId = globalUsers.EnumerateArray()
+            .First(u => u.GetProperty("email").GetString() == "admin@biztools.ba")
+            .GetProperty("id").GetGuid();
+
+        // 2. Glavni administrator kreira Administratora firme
+        var companyAdminEmail = $"adm.firme.{suffix}@test.ba";
+        var createCompanyAdmin = await globalAdminClient.PostAsJsonAsync("/api/v1/admin/users", new
+        {
+            email = companyAdminEmail,
+            fullName = "Administrator Agencije",
+            temporaryPassword = "TempPassword123!",
+            roles = new[] { "Administrator firme" },
+            maxTenantsAllowed = 5
+        });
+        Assert.Equal(HttpStatusCode.OK, createCompanyAdmin.StatusCode);
+
+        // 3. Prijava Administratora firme i promjena privremene lozinke
+        using var companyAdminClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+        var caLogin = await companyAdminClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = companyAdminEmail,
+            password = "TempPassword123!",
+            rememberMe = false
+        });
+        Assert.Equal(HttpStatusCode.OK, caLogin.StatusCode);
+        var caChangePwd = await companyAdminClient.PostAsJsonAsync("/api/v1/auth/change-password", new
+        {
+            currentPassword = "TempPassword123!",
+            newPassword = "NovaLozinka123!"
+        });
+        Assert.Equal(HttpStatusCode.OK, caChangePwd.StatusCode);
+
+        // 4. Administrator firme otvara vlastitu firmu
+        var ownTenantResp = await companyAdminClient.PostAsJsonAsync("/api/v1/tenants", new
+        {
+            code = $"AG{suffix.ToUpperInvariant()}",
+            name = $"Agencija {suffix} d.o.o.",
+            taxIdJib = $"420077{Random.Shared.Next(1000000, 9999999)}",
+            jurisdiction = "FBiH",
+            sizeCategory = "Small",
+            isVatPayer = true,
+            currency = "BAM"
+        });
+        Assert.Equal(HttpStatusCode.Created, ownTenantResp.StatusCode);
+        var ownTenantId = (await ownTenantResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        // 5. Administrator firme NE može dirati globalni AI niti uključiti zajednički AI za svoju firmu (403), ali može unijeti vlastiti ključ
+        var globalAiAttempt = await companyAdminClient.GetAsync("/api/v1/admin/ai-settings");
+        Assert.Equal(HttpStatusCode.Forbidden, globalAiAttempt.StatusCode);
+
+        var caAiGet = await companyAdminClient.GetFromJsonAsync<TenantAiSettingsDto>(
+            $"/api/v1/tenants/{ownTenantId}/ai-settings", JsonOpts);
+        Assert.False(caAiGet!.CanManageSharedPlatformAi);
+
+        var toggleSharedAttempt = await companyAdminClient.PutAsJsonAsync(
+            $"/api/v1/tenants/{ownTenantId}/ai-settings",
+            new SaveTenantAiSettingsRequest(
+                Provider: "Mock",
+                ApiKey: null,
+                ClearApiKey: false,
+                Model: null,
+                BaseUrl: null,
+                IsChatEnabled: true,
+                AllowSharedPlatformAi: true));
+        Assert.Equal(HttpStatusCode.Forbidden, toggleSharedAttempt.StatusCode);
+
+        var saveOwnFirmKey = await companyAdminClient.PutAsJsonAsync(
+            $"/api/v1/tenants/{ownTenantId}/ai-settings",
+            new SaveTenantAiSettingsRequest(
+                Provider: "Gemini",
+                ApiKey: "AIzaSyAgencijaOwnKey9876543210EFGH",
+                ClearApiKey: false,
+                Model: "gemini-helium",
+                BaseUrl: null,
+                IsChatEnabled: true,
+                AllowSharedPlatformAi: null));
+        Assert.Equal(HttpStatusCode.OK, saveOwnFirmKey.StatusCode);
+
+        // 6. Administrator firme vidi samo dozvoljene niže uloge i ne može eskalirati privilegije
+        var caRoles = await companyAdminClient.GetFromJsonAsync<JsonElement>("/api/v1/admin/roles");
+        var roleNames = caRoles.EnumerateArray().Select(r => r.GetProperty("name").GetString()).ToList();
+        Assert.Contains("Računovođa", roleNames);
+        Assert.DoesNotContain("Administrator", roleNames);
+        Assert.DoesNotContain("Administrator firme", roleNames);
+
+        var escalateAdmin = await companyAdminClient.PostAsJsonAsync("/api/v1/admin/users", new
+        {
+            email = $"eskalacija.{suffix}@test.ba",
+            fullName = "Pokušaj Eskalacije",
+            temporaryPassword = "TempPassword123!",
+            roles = new[] { "Administrator" },
+            maxTenantsAllowed = 1
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, escalateAdmin.StatusCode);
+
+        var escalateCompanyAdmin = await companyAdminClient.PostAsJsonAsync("/api/v1/admin/users", new
+        {
+            email = $"eskalacija2.{suffix}@test.ba",
+            fullName = "Pokušaj Eskalacije 2",
+            temporaryPassword = "TempPassword123!",
+            roles = new[] { "Administrator firme" },
+            maxTenantsAllowed = 1
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, escalateCompanyAdmin.StatusCode);
+
+        // 7. Administrator firme kreira svog korisnika i veže ga za svoju firmu (tuđa firma -> 403, tuđi korisnik -> 403)
+        var staffEmail = $"racunovodja.{suffix}@test.ba";
+        var createStaff = await companyAdminClient.PostAsJsonAsync("/api/v1/admin/users", new
+        {
+            email = staffEmail,
+            fullName = "Računovođa Agencije",
+            temporaryPassword = "TempPassword123!",
+            roles = new[] { "Računovođa" },
+            maxTenantsAllowed = 0
+        });
+        Assert.Equal(HttpStatusCode.OK, createStaff.StatusCode);
+        var staffId = (await createStaff.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var caUsers = await companyAdminClient.GetFromJsonAsync<JsonElement>("/api/v1/admin/users");
+        var caUserEmails = caUsers.EnumerateArray().Select(u => u.GetProperty("email").GetString()).ToList();
+        Assert.Contains(staffEmail, caUserEmails);
+        Assert.DoesNotContain("admin@biztools.ba", caUserEmails);
+
+        var assignOwn = await companyAdminClient.PostAsJsonAsync($"/api/v1/admin/users/{staffId}/tenants", new
+        {
+            tenantId = ownTenantId,
+            accessLevel = "Full"
+        });
+        Assert.Equal(HttpStatusCode.NoContent, assignOwn.StatusCode);
+
+        var assignForeign = await companyAdminClient.PostAsJsonAsync($"/api/v1/admin/users/{staffId}/tenants", new
+        {
+            tenantId = foreignTenantId,
+            accessLevel = "Full"
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, assignForeign.StatusCode);
+
+        var updateGlobalAttempt = await companyAdminClient.PutAsJsonAsync($"/api/v1/admin/users/{globalAdminId}", new
+        {
+            fullName = "Pokušaj Izmjene",
+            isActive = true,
+            mustChangePassword = false,
+            maxTenantsAllowed = 10,
+            roles = new[] { "Računovođa" },
+            permissionOverrides = Array.Empty<object>()
+        });
+        Assert.Equal(HttpStatusCode.Forbidden, updateGlobalAttempt.StatusCode);
+
+        // 8. Lični MCP tokeni i RBAC u AI asistentu za krajnjeg korisnika (Računovođa)
+        var caTokenResp = await companyAdminClient.PostAsJsonAsync("/api/v1/mcp/tokens", new { name = "Token Admina Firme" });
+        Assert.Equal(HttpStatusCode.OK, caTokenResp.StatusCode);
+        var caTokenId = (await caTokenResp.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("token").GetProperty("id").GetGuid();
+
+        using var staffClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+        var staffLogin = await staffClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = staffEmail,
+            password = "TempPassword123!",
+            rememberMe = false
+        });
+        Assert.Equal(HttpStatusCode.OK, staffLogin.StatusCode);
+        var staffChPwd = await staffClient.PostAsJsonAsync("/api/v1/auth/change-password", new
+        {
+            currentPassword = "TempPassword123!",
+            newPassword = "StaffPassword123!"
+        });
+        Assert.Equal(HttpStatusCode.OK, staffChPwd.StatusCode);
+
+        // AI asistent RBAC: vlastita firma 200 OK (Tenant source), tuđa firma 404 NotFound (TenantScopeGuard ne otkriva postojanje tuđe firme)
+        var ownAiStatus = await staffClient.GetAsync($"/api/v1/ai/chat/status?tenantId={ownTenantId}");
+        Assert.Equal(HttpStatusCode.OK, ownAiStatus.StatusCode);
+        var ownAiStatusJson = await ownAiStatus.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(ownAiStatusJson.GetProperty("isConfigured").GetBoolean());
+        Assert.Equal("Tenant", ownAiStatusJson.GetProperty("source").GetString());
+
+        var foreignAiStatus = await staffClient.GetAsync($"/api/v1/ai/chat/status?tenantId={foreignTenantId}");
+        Assert.Equal(HttpStatusCode.NotFound, foreignAiStatus.StatusCode);
+
+        var foreignSession = await staffClient.PostAsJsonAsync("/api/v1/ai/chat/sessions", new
+        {
+            tenantId = foreignTenantId,
+            title = "Neovlaštena sesija"
+        });
+        Assert.Equal(HttpStatusCode.NotFound, foreignSession.StatusCode);
+
+        // Lični MCP tokeni: korisnik vidi i upravlja isključivo svojim tokenima; /mcp poštuje njegova prava
+        var staffTokenResp = await staffClient.PostAsJsonAsync("/api/v1/mcp/tokens", new { name = "Moj Gemini Token" });
+        Assert.Equal(HttpStatusCode.OK, staffTokenResp.StatusCode);
+        var staffTokenJson = await staffTokenResp.Content.ReadFromJsonAsync<JsonElement>();
+        var staffPlainToken = staffTokenJson.GetProperty("plaintextToken").GetString()!;
+
+        var staffTokensList = await staffClient.GetFromJsonAsync<JsonElement>("/api/v1/mcp/tokens?allUsers=true");
+        var listedIds = staffTokensList.EnumerateArray().Select(t => t.GetProperty("id").GetGuid()).ToList();
+        Assert.DoesNotContain(caTokenId, listedIds);
+
+        var revokeForeignToken = await staffClient.DeleteAsync($"/api/v1/mcp/tokens/{caTokenId}");
+        Assert.Equal(HttpStatusCode.NotFound, revokeForeignToken.StatusCode);
+
+        // Poziv /mcp sa tokenom Računovođe prikazuje samo njegove alate (nema admin alata)
+        var mcpToolsResp = await SendMcpListToolsAsync(staffClient, staffPlainToken);
+        Assert.Equal(HttpStatusCode.OK, mcpToolsResp.StatusCode);
+        var mcpToolsBody = await mcpToolsResp.Content.ReadAsStringAsync();
+        Assert.Contains("ko_sam_ja", mcpToolsBody);
+        Assert.DoesNotContain("kreiraj_korisnika", mcpToolsBody);
+    }
+
     private async Task<string> EnsureAdminPasswordReadyAsync()
     {
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions

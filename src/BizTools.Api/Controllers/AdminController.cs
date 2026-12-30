@@ -11,19 +11,19 @@ namespace BizTools.Api.Controllers;
 public sealed class AdminController(IAdminService adminService) : ControllerBase
 {
     [HttpGet("users")]
-    [HasPermission(CorePermissions.AdminUsersRead)]
+    [HasAnyPermission(CorePermissions.AdminUsersRead, CorePermissions.AdminOwnUsersRead)]
     public async Task<ActionResult<IReadOnlyList<AdminUserDto>>> ListUsers(CancellationToken ct = default) =>
         Ok(await adminService.ListUsersAsync(ct));
 
     [HttpPost("users")]
-    [HasPermission(CorePermissions.AdminUsersWrite)]
+    [HasAnyPermission(CorePermissions.AdminUsersWrite, CorePermissions.AdminOwnUsersWrite)]
     public async Task<ActionResult<AdminUserDto>> CreateUser(
         [FromBody] CreateAdminUserRequest request,
         CancellationToken ct = default) =>
         Ok(await adminService.CreateUserAsync(request, ct));
 
     [HttpPut("users/{userId:guid}")]
-    [HasPermission(CorePermissions.AdminUsersWrite)]
+    [HasAnyPermission(CorePermissions.AdminUsersWrite, CorePermissions.AdminOwnUsersWrite)]
     public async Task<ActionResult<AdminUserDto>> UpdateUser(
         Guid userId,
         [FromBody] UpdateAdminUserRequest request,
@@ -31,7 +31,7 @@ public sealed class AdminController(IAdminService adminService) : ControllerBase
         Ok(await adminService.UpdateUserAsync(userId, request, ct));
 
     [HttpPost("users/{userId:guid}/tenants")]
-    [HasPermission(CorePermissions.AdminUsersWrite)]
+    [HasAnyPermission(CorePermissions.AdminUsersWrite, CorePermissions.AdminOwnUsersWrite)]
     public async Task<IActionResult> AssignTenant(
         Guid userId,
         [FromBody] AssignUserTenantRequest request,
@@ -42,7 +42,7 @@ public sealed class AdminController(IAdminService adminService) : ControllerBase
     }
 
     [HttpDelete("users/{userId:guid}/tenants/{tenantId:guid}")]
-    [HasPermission(CorePermissions.AdminUsersWrite)]
+    [HasAnyPermission(CorePermissions.AdminUsersWrite, CorePermissions.AdminOwnUsersWrite)]
     public async Task<IActionResult> RemoveTenantAssignment(
         Guid userId,
         Guid tenantId,

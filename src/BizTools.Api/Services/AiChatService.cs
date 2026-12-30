@@ -8,6 +8,7 @@ using BizTools.Core.Contracts.Modules;
 using BizTools.Core.Contracts.Platform;
 using BizTools.Core.Contracts.Security;
 using BizTools.Core.Domain.Entities;
+using BizTools.Core.Domain.Security;
 using BizTools.Core.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using ModelContextProtocol.Server;
@@ -19,6 +20,7 @@ public sealed record AiChatStatusDto(
     bool IsChatEnabled,
     string Provider,
     string Model,
+    string Source,
     int DailyLimit,
     int UsedToday,
     int AvailableReadToolsCount);
@@ -53,14 +55,15 @@ public sealed record SendAiChatMessageRequest(string Content, Guid? TenantId);
 
 /// <summary>
 /// Ugrađeni AI asistent (radi na računaru i telefonu direktno u biztools.ba):
-/// - koristi centralni IPlatformAiClient (Gemini / OpenAI / Anthropic),
-/// - izvršava isključivo read-only MCP alate u procesu pod pravima prijavljenog korisnika (Zero-Hallucination Math),
+/// - koristi centralni IPlatformAiClient po hijerarhiji (ključ firme -> odobreni zajednički AI),
+/// - strogo provjerava prava logovanog korisnika, pristup firmi i uključene module (Zero-Hallucination Math),
 /// - čuva istoriju razgovora u PostgreSQL bazi (sinhronizacija između uređaja).
 /// </summary>
 public sealed class AiChatService(
     CoreDbContext db,
     IRlsBypassAccessor rlsBypass,
     ICurrentUser currentUser,
+    ITenantScopeGuard tenantScopeGuard,
     IPlatformAiClient aiClient,
     IModuleEntitlementService entitlementService,
     IEnumerable<IBizToolsModule> registeredModules,
@@ -83,7 +86,15 @@ public sealed class AiChatService(
     public async Task<AiChatStatusDto> GetStatusAsync(Guid? tenantId, CancellationToken ct = default)
     {
         var userId = RequireUserId();
-        var cfg = await aiClient.GetEffectiveConfigInfoAsync(ct);
+        if (tenantId.HasValue)
+            await tenantScopeGuard.EnsureCanReadTenantAsync(tenantId.Value, ct);
+
+        // Korisnik bez izabrane firme može koristiti globalni AI samo ako je Glavni administrator
+        var isGlobalAdmin = currentUser.HasPermission(CorePermissions.AdminUsersWrite);
+        var cfg = (tenantId.HasValue || isGlobalAdmin)
+            ? await aiClient.GetEffectiveConfigInfoAsync(tenantId, ct)
+            : new AiEffectiveConfigInfo("Mock", "mock", false, true, "TenantNotConfigured");
+
         var (limit, usedToday) = await GetQuotaAsync(userId, ct);
         var tools = await DiscoverAuthorizedReadToolsAsync(tenantId, ct);
 
@@ -92,6 +103,7 @@ public sealed class AiChatService(
             IsChatEnabled: cfg.IsChatEnabled,
             Provider: cfg.Provider,
             Model: cfg.Model,
+            Source: cfg.Source,
             DailyLimit: limit,
             UsedToday: usedToday,
             AvailableReadToolsCount: tools.Count);
@@ -121,6 +133,9 @@ public sealed class AiChatService(
     public async Task<AiChatSessionDetailDto> CreateSessionAsync(CreateAiChatSessionRequest req, CancellationToken ct = default)
     {
         var userId = RequireUserId();
+        if (req.TenantId.HasValue)
+            await tenantScopeGuard.EnsureCanReadTenantAsync(req.TenantId.Value, ct);
+
         var now = DateTimeOffset.UtcNow;
         var title = string.IsNullOrWhiteSpace(req.Title) ? "Novi razgovor" : req.Title.Trim();
         if (title.Length > 200) title = title[..200];
@@ -187,13 +202,35 @@ public sealed class AiChatService(
         if (prompt.Length > 6000)
             throw DomainException.Validation("ai.message_too_long", "Poruka je preduga (najviše 6000 znakova).");
 
-        var cfg = await aiClient.GetEffectiveConfigInfoAsync(ct);
+        if (req.TenantId.HasValue)
+            await tenantScopeGuard.EnsureCanReadTenantAsync(req.TenantId.Value, ct);
+
+        Guid? effectiveTenantId;
+        using (rlsBypass.BeginBypass())
+        {
+            var existingSession = await db.AiChatSessions
+                .AsNoTracking()
+                .FirstOrDefaultAsync(s => s.Id == sessionId && s.UserId == userId, ct)
+                ?? throw DomainException.NotFound("ai.session_not_found", "Razgovor nije pronađen.");
+            effectiveTenantId = req.TenantId ?? existingSession.TenantId;
+        }
+
+        if (effectiveTenantId.HasValue)
+            await tenantScopeGuard.EnsureCanReadTenantAsync(effectiveTenantId.Value, ct);
+
+        var isGlobalAdmin = currentUser.HasPermission(CorePermissions.AdminUsersWrite);
+        if (!effectiveTenantId.HasValue && !isGlobalAdmin)
+            throw DomainException.PreconditionFailed("ai.tenant_required", "Odaberite aktivnu firmu na Komandnoj tabli prije slanja poruke.");
+
+        var cfg = await aiClient.GetEffectiveConfigInfoAsync(effectiveTenantId, ct);
         if (!cfg.IsChatEnabled)
             throw DomainException.Forbidden("ai.chat_disabled", "Ugrađeni AI asistent je trenutno isključen u postavkama.");
         if (!cfg.IsConfigured)
             throw DomainException.PreconditionFailed(
                 "ai.not_configured",
-                "AI asistent nije konfigurisan. Administrator treba unijeti Google Gemini, OpenAI ili Anthropic API ključ na ekranu „AI postavke“.");
+                effectiveTenantId.HasValue
+                    ? "Za aktivnu firmu AI nije uključen. Unesite API ključ u „Firme i moduli → AI podešenja“ ili zatražite odobrenje zajedničkog AI-ja od glavnog administratora."
+                    : "AI asistent nije konfigurisan. Glavni administrator treba unijeti API ključ na ekranu „AI postavke“.");
 
         var (limit, usedToday) = await GetQuotaAsync(userId, ct);
         if (usedToday >= limit)
@@ -210,8 +247,8 @@ public sealed class AiChatService(
                 .FirstOrDefaultAsync(s => s.Id == sessionId && s.UserId == userId, ct)
                 ?? throw DomainException.NotFound("ai.session_not_found", "Razgovor nije pronađen.");
 
-            if (req.TenantId.HasValue && session.TenantId != req.TenantId)
-                session.TenantId = req.TenantId;
+            if (effectiveTenantId.HasValue && session.TenantId != effectiveTenantId)
+                session.TenantId = effectiveTenantId;
 
             if (session.Messages.Count == 0 && (session.Title == "Novi razgovor" || string.IsNullOrWhiteSpace(session.Title)))
             {
@@ -236,9 +273,9 @@ public sealed class AiChatService(
 
         // Kontekst aktivne firme za sistem prompt
         string tenantContext = "Nije odabrana aktivna firma.";
-        if (session.TenantId.HasValue)
+        if (effectiveTenantId.HasValue)
         {
-            var tenant = await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == session.TenantId.Value, ct);
+            var tenant = await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == effectiveTenantId.Value, ct);
             if (tenant is not null)
             {
                 tenantContext = $"Aktivna firma: {tenant.Name} (šifra: {tenant.Code}, JIB: {tenant.TaxIdJib}, ID: {tenant.Id}, valuta: {tenant.Currency}).";
@@ -266,7 +303,7 @@ public sealed class AiChatService(
             .Select(m => new AiConversationTurn(m.Role, m.Content))
             .ToList();
 
-        var authorizedTools = await DiscoverAuthorizedReadToolsAsync(session.TenantId, ct);
+        var authorizedTools = await DiscoverAuthorizedReadToolsAsync(effectiveTenantId, ct);
         var toolMap = authorizedTools.ToDictionary(t => t.Definition.Name, StringComparer.Ordinal);
         var toolDefs = authorizedTools.Select(t => t.Definition).ToList();
 
@@ -281,6 +318,7 @@ public sealed class AiChatService(
 
                 return await InvokeMcpToolInProcessAsync(entry, argsJson, token);
             },
+            effectiveTenantId,
             ct);
 
         var assistantMsg = new AiChatMessage

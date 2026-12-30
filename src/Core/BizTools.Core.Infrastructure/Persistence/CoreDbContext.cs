@@ -33,6 +33,7 @@ public sealed class CoreDbContext(DbContextOptions<CoreDbContext> options)
     public DbSet<McpOAuthAuthorizationCode> McpOAuthAuthorizationCodes => Set<McpOAuthAuthorizationCode>();
     public DbSet<McpOAuthRefreshToken> McpOAuthRefreshTokens => Set<McpOAuthRefreshToken>();
     public DbSet<AiPlatformSetting> AiPlatformSettings => Set<AiPlatformSetting>();
+    public DbSet<TenantAiSetting> TenantAiSettings => Set<TenantAiSetting>();
     public DbSet<AiChatSession> AiChatSessions => Set<AiChatSession>();
     public DbSet<AiChatMessage> AiChatMessages => Set<AiChatMessage>();
 
@@ -46,6 +47,7 @@ public sealed class CoreDbContext(DbContextOptions<CoreDbContext> options)
         {
             b.ToTable("users");
             b.Property(u => u.FullName).HasMaxLength(200).IsRequired();
+            b.HasIndex(u => u.CreatedByUserId);
         });
         builder.Entity<AppRole>(b =>
         {
@@ -289,6 +291,22 @@ public sealed class CoreDbContext(DbContextOptions<CoreDbContext> options)
             b.Property(x => x.Model).HasMaxLength(120);
             b.Property(x => x.BaseUrl).HasMaxLength(512);
             b.Property(x => x.UpdatedByEmail).HasMaxLength(256);
+        });
+
+        builder.Entity<TenantAiSetting>(b =>
+        {
+            b.ToTable("tenant_ai_settings");
+            b.HasKey(x => x.TenantId);
+            b.Property(x => x.Provider).HasMaxLength(32).IsRequired();
+            b.Property(x => x.EncryptedApiKey).HasMaxLength(4000);
+            b.Property(x => x.ApiKeyLast4).HasMaxLength(16);
+            b.Property(x => x.Model).HasMaxLength(120);
+            b.Property(x => x.BaseUrl).HasMaxLength(512);
+            b.Property(x => x.UpdatedByEmail).HasMaxLength(256);
+            b.HasOne(x => x.Tenant)
+                .WithOne()
+                .HasForeignKey<TenantAiSetting>(x => x.TenantId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         builder.Entity<AiChatSession>(b =>
