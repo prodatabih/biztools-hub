@@ -25,6 +25,12 @@ public interface IPlatformAiClient
         string? model,
         string? baseUrl,
         CancellationToken ct = default);
+
+    Task<AiModelsListResult> ListModelsAsync(
+        string provider,
+        string? apiKeyOverride,
+        string? baseUrl,
+        CancellationToken ct = default);
 }
 
 public sealed record AiEffectiveConfigInfo(
@@ -54,3 +60,15 @@ public sealed record AiConnectionTestResult(
     string Provider,
     string Model,
     string Message);
+
+public sealed record AiModelOption(
+    string Id,
+    string DisplayName,
+    string? Description = null);
+
+public sealed record AiModelsListResult(
+    bool Ok,
+    string Provider,
+    string Source, // "LiveApi" | "Default"
+    IReadOnlyList<AiModelOption> Models,
+    string? Message = null);

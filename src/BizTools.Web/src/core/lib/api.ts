@@ -527,6 +527,8 @@ export const coreApi = {
     apiRequest<AiSettingsDto>('/api/v1/admin/ai-settings', { method: 'PUT', body: JSON.stringify(body) }),
   testAiConnection: (body: { provider: string; apiKey?: string | null; model?: string | null; baseUrl?: string | null }) =>
     apiRequest<AiConnectionTestResult>('/api/v1/admin/ai-settings/test', { method: 'POST', body: JSON.stringify(body) }),
+  listAiModels: (body: { provider: string; apiKey?: string | null; baseUrl?: string | null }) =>
+    apiRequest<AiModelsListResult>('/api/v1/admin/ai-settings/models', { method: 'POST', body: JSON.stringify(body) }),
 
   getAiChatStatus: (tenantId?: string | null) =>
     apiRequest<AiChatStatusDto>(`/api/v1/ai/chat/status${tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : ''}`),
@@ -573,6 +575,20 @@ export interface AiConnectionTestResult {
   provider: string;
   model: string;
   message: string;
+}
+
+export interface AiModelOption {
+  id: string;
+  displayName: string;
+  description?: string | null;
+}
+
+export interface AiModelsListResult {
+  ok: boolean;
+  provider: string;
+  source: 'LiveApi' | 'Default' | string;
+  models: AiModelOption[];
+  message?: string | null;
 }
 
 export interface AiChatStatusDto {

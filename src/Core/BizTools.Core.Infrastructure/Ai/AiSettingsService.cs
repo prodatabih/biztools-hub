@@ -36,6 +36,11 @@ public sealed record TestAiConnectionRequest(
     string? Model,
     string? BaseUrl);
 
+public sealed record ListAiModelsRequest(
+    string Provider,
+    string? ApiKey,
+    string? BaseUrl);
+
 /// <summary>
 /// Administratorsko upravljanje AI konfiguracijom platforme (šifrovan API ključ, izbor modela, dnevni limit).
 /// </summary>
@@ -144,4 +149,7 @@ public sealed class AiSettingsService(
 
     public Task<AiConnectionTestResult> TestConnectionAsync(TestAiConnectionRequest req, CancellationToken ct = default) =>
         aiClient.TestConnectionAsync(req.Provider, req.ApiKey, req.Model, req.BaseUrl, ct);
+
+    public Task<AiModelsListResult> ListModelsAsync(ListAiModelsRequest req, CancellationToken ct = default) =>
+        aiClient.ListModelsAsync(req.Provider, req.ApiKey, req.BaseUrl, ct);
 }

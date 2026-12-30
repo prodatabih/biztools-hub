@@ -107,7 +107,8 @@ public sealed class PlatformAiClient(
         if (string.IsNullOrWhiteSpace(resolvedKey))
         {
             var existing = await ResolveConfigAsync(ct);
-            resolvedKey = existing.ApiKey;
+            if (string.Equals(existing.Provider, normalized, StringComparison.OrdinalIgnoreCase))
+                resolvedKey = existing.ApiKey;
         }
 
         if (string.IsNullOrWhiteSpace(resolvedKey))
@@ -129,6 +130,73 @@ public sealed class PlatformAiClient(
         {
             logger.LogWarning(ex, "Test AI veze nije uspio za provajdera {Provider}", normalized);
             return new AiConnectionTestResult(false, normalized, effectiveModel, $"Povezivanje nije uspjelo: {ex.Message}");
+        }
+    }
+
+    public async Task<AiModelsListResult> ListModelsAsync(
+        string provider,
+        string? apiKeyOverride,
+        string? baseUrl,
+        CancellationToken ct = default)
+    {
+        var normalized = NormalizeProvider(provider);
+        if (normalized == "Mock")
+            return new AiModelsListResult(true, "Mock", "Default", GetDefaultModels("Mock"), "AI je isključen.");
+
+        var resolvedKey = apiKeyOverride?.Trim();
+        if (string.IsNullOrWhiteSpace(resolvedKey))
+        {
+            var existing = await ResolveConfigAsync(ct);
+            if (string.Equals(existing.Provider, normalized, StringComparison.OrdinalIgnoreCase))
+                resolvedKey = existing.ApiKey;
+        }
+
+        if (string.IsNullOrWhiteSpace(resolvedKey))
+        {
+            return new AiModelsListResult(
+                Ok: true,
+                Provider: normalized,
+                Source: "Default",
+                Models: GetDefaultModels(normalized),
+                Message: "Prikazani su preporučeni aktivni modeli. Unesite API ključ za učitavanje pune liste dostupnih modela za vaš nalog.");
+        }
+
+        try
+        {
+            var liveModels = normalized switch
+            {
+                "Gemini" => await FetchGeminiModelsAsync(resolvedKey, baseUrl, ct),
+                "OpenAI" => await FetchOpenAiModelsAsync(resolvedKey, baseUrl, ct),
+                "Anthropic" => await FetchAnthropicModelsAsync(resolvedKey, baseUrl, ct),
+                _ => GetDefaultModels(normalized)
+            };
+
+            if (liveModels.Count == 0)
+            {
+                return new AiModelsListResult(
+                    Ok: true,
+                    Provider: normalized,
+                    Source: "Default",
+                    Models: GetDefaultModels(normalized),
+                    Message: "Provajder nije vratio modele za chat; prikazani su podrazumijevani modeli.");
+            }
+
+            return new AiModelsListResult(
+                Ok: true,
+                Provider: normalized,
+                Source: "LiveApi",
+                Models: liveModels,
+                Message: $"Učitano {liveModels.Count} dostupnih modela direktno sa {normalized} API-ja.");
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Dohvatanje liste modela nije uspjelo za provajdera {Provider}", normalized);
+            return new AiModelsListResult(
+                Ok: false,
+                Provider: normalized,
+                Source: "Default",
+                Models: GetDefaultModels(normalized),
+                Message: $"Nije uspjelo učitavanje modela: {ex.Message}");
         }
     }
 
@@ -207,7 +275,8 @@ public sealed class PlatformAiClient(
 
         using var req = new HttpRequestMessage(
             HttpMethod.Post,
-            $"{baseUrl}/models/{Uri.EscapeDataString(cfg.Model)}:generateContent?key={Uri.EscapeDataString(cfg.ApiKey!)}");
+            $"{baseUrl}/models/{Uri.EscapeDataString(cfg.Model)}:generateContent");
+        req.Headers.Add("x-goog-api-key", cfg.ApiKey!);
 
         var payload = new
         {
@@ -279,7 +348,8 @@ public sealed class PlatformAiClient(
 
             using var req = new HttpRequestMessage(
                 HttpMethod.Post,
-                $"{baseUrl}/models/{Uri.EscapeDataString(cfg.Model)}:generateContent?key={Uri.EscapeDataString(cfg.ApiKey!)}");
+                $"{baseUrl}/models/{Uri.EscapeDataString(cfg.Model)}:generateContent");
+            req.Headers.Add("x-goog-api-key", cfg.ApiKey!);
             req.Content = new StringContent(JsonSerializer.Serialize(payloadDict), Encoding.UTF8, "application/json");
 
             using var resp = await client.SendAsync(req, ct);
@@ -635,6 +705,212 @@ public sealed class PlatformAiClient(
         return $"{provider} je vratio grešku HTTP {statusCode}. Provjerite API ključ i naziv modela.";
     }
 
+    // ─── LIVE DOHVATANJE DOSTUPNIH MODELA OD PROVAJDERA ───────────────────────────────────
+
+    private static readonly string[] ExcludedGeminiModelMarkers =
+    [
+        "embedding", "imagen", "veo", "tts", "lyria", "robotics", "aqa",
+        "image", "native-audio", "live", "bison", "gecko", "vision"
+    ];
+
+    private async Task<List<AiModelOption>> FetchGeminiModelsAsync(string apiKey, string? baseUrlOverride, CancellationToken ct)
+    {
+        var baseUrl = string.IsNullOrWhiteSpace(baseUrlOverride)
+            ? "https://generativelanguage.googleapis.com/v1beta"
+            : baseUrlOverride.TrimEnd('/');
+
+        var client = httpClientFactory.CreateClient("AiClient");
+        client.Timeout = TimeSpan.FromSeconds(20);
+
+        var items = new List<AiModelOption>();
+        string? pageToken = null;
+
+        for (var page = 0; page < 4; page++)
+        {
+            var url = $"{baseUrl}/models?pageSize=100" +
+                      (string.IsNullOrEmpty(pageToken) ? "" : $"&pageToken={Uri.EscapeDataString(pageToken)}");
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.Add("x-goog-api-key", apiKey);
+
+            using var resp = await client.SendAsync(req, ct);
+            var body = await resp.Content.ReadAsStringAsync(ct);
+            if (!resp.IsSuccessStatusCode)
+                throw new DomainException("ai.provider_error", ExtractProviderError("Gemini", (int)resp.StatusCode, body), 502);
+
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("models", out var modelsEl) && modelsEl.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var m in modelsEl.EnumerateArray())
+                {
+                    var rawName = m.TryGetProperty("name", out var n) ? (n.GetString() ?? "") : "";
+                    var id = rawName.StartsWith("models/", StringComparison.OrdinalIgnoreCase)
+                        ? rawName["models/".Length..]
+                        : rawName;
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+
+                    // Mora podržavati generateContent (tekst/chat)
+                    var supportsChat = false;
+                    if (m.TryGetProperty("supportedGenerationMethods", out var methodsEl) && methodsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var method in methodsEl.EnumerateArray())
+                        {
+                            if (string.Equals(method.GetString(), "generateContent", StringComparison.OrdinalIgnoreCase))
+                            {
+                                supportsChat = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!supportsChat) continue;
+
+                    var lower = id.ToLowerInvariant();
+                    if (!lower.Contains("gemini") && !lower.Contains("gemma")) continue;
+                    if (ExcludedGeminiModelMarkers.Any(ex => lower.Contains(ex))) continue;
+
+                    var displayName = m.TryGetProperty("displayName", out var dn) && !string.IsNullOrWhiteSpace(dn.GetString())
+                        ? dn.GetString()!.Trim()
+                        : id;
+                    var desc = m.TryGetProperty("description", out var d) ? d.GetString()?.Trim() : null;
+                    if (desc is { Length: > 140 }) desc = desc[..137] + "…";
+
+                    items.Add(new AiModelOption(id, displayName, desc));
+                }
+            }
+
+            pageToken = doc.RootElement.TryGetProperty("nextPageToken", out var nextEl) ? nextEl.GetString() : null;
+            if (string.IsNullOrWhiteSpace(pageToken))
+                break;
+        }
+
+        return items
+            .DistinctBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(m => ScoreGeminiModel(m.Id))
+            .ThenBy(m => m.Id, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static int ScoreGeminiModel(string id)
+    {
+        var l = id.ToLowerInvariant();
+        if (l.Contains("helium")) return 100;
+        if (l.Contains("gemini-4")) return 90;
+        if (l.Contains("gemini-3.8")) return 85;
+        if (l.Contains("gemini-3.6") || l.Contains("gemini-3.5")) return 80;
+        if (l.Contains("gemini-3")) return 75;
+        if (l.Contains("gemini-2.5")) return 50;
+        if (l.Contains("gemini-2.0")) return 30;
+        if (l.Contains("gemini-1.5")) return 10;
+        return 20;
+    }
+
+    private static readonly string[] ExcludedOpenAiModelMarkers =
+    [
+        "audio", "realtime", "tts", "transcribe", "image", "search",
+        "embedding", "moderation", "instruct", "whisper", "dall-e", "sora", "codex"
+    ];
+
+    private async Task<List<AiModelOption>> FetchOpenAiModelsAsync(string apiKey, string? baseUrlOverride, CancellationToken ct)
+    {
+        var baseUrl = string.IsNullOrWhiteSpace(baseUrlOverride) ? "https://api.openai.com/v1" : baseUrlOverride.TrimEnd('/');
+        var client = httpClientFactory.CreateClient("AiClient");
+        client.Timeout = TimeSpan.FromSeconds(20);
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/models");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+
+        using var resp = await client.SendAsync(req, ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+            throw new DomainException("ai.provider_error", ExtractProviderError("OpenAI", (int)resp.StatusCode, body), 502);
+
+        using var doc = JsonDocument.Parse(body);
+        var raw = new List<(string Id, long Created)>();
+        if (doc.RootElement.TryGetProperty("data", out var dataEl) && dataEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var m in dataEl.EnumerateArray())
+            {
+                var id = m.TryGetProperty("id", out var idEl) ? (idEl.GetString() ?? "") : "";
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                var lower = id.ToLowerInvariant();
+                var isChat = lower.StartsWith("gpt-") || lower.StartsWith("o1") || lower.StartsWith("o3")
+                             || lower.StartsWith("o4") || lower.StartsWith("o5") || lower.StartsWith("chatgpt-");
+                if (!isChat) continue;
+                if (ExcludedOpenAiModelMarkers.Any(ex => lower.Contains(ex))) continue;
+                var created = m.TryGetProperty("created", out var cEl) && cEl.TryGetInt64(out var ts) ? ts : 0L;
+                raw.Add((id, created));
+            }
+        }
+
+        return raw
+            .DistinctBy(x => x.Id, StringComparer.OrdinalIgnoreCase)
+            .OrderByDescending(x => x.Created)
+            .ThenBy(x => x.Id, StringComparer.OrdinalIgnoreCase)
+            .Select(x => new AiModelOption(x.Id, x.Id))
+            .ToList();
+    }
+
+    private async Task<List<AiModelOption>> FetchAnthropicModelsAsync(string apiKey, string? baseUrlOverride, CancellationToken ct)
+    {
+        var baseUrl = string.IsNullOrWhiteSpace(baseUrlOverride) ? "https://api.anthropic.com/v1" : baseUrlOverride.TrimEnd('/');
+        var client = httpClientFactory.CreateClient("AiClient");
+        client.Timeout = TimeSpan.FromSeconds(20);
+
+        using var req = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/models?limit=100");
+        req.Headers.Add("x-api-key", apiKey);
+        req.Headers.Add("anthropic-version", "2023-06-01");
+
+        using var resp = await client.SendAsync(req, ct);
+        var body = await resp.Content.ReadAsStringAsync(ct);
+        if (!resp.IsSuccessStatusCode)
+            throw new DomainException("ai.provider_error", ExtractProviderError("Anthropic", (int)resp.StatusCode, body), 502);
+
+        using var doc = JsonDocument.Parse(body);
+        var items = new List<AiModelOption>();
+        if (doc.RootElement.TryGetProperty("data", out var dataEl) && dataEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var m in dataEl.EnumerateArray())
+            {
+                var id = m.TryGetProperty("id", out var idEl) ? (idEl.GetString() ?? "") : "";
+                if (string.IsNullOrWhiteSpace(id)) continue;
+                var displayName = m.TryGetProperty("display_name", out var dn) && !string.IsNullOrWhiteSpace(dn.GetString())
+                    ? dn.GetString()!.Trim()
+                    : id;
+                items.Add(new AiModelOption(id, displayName));
+            }
+        }
+
+        return items.DistinctBy(x => x.Id, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    public static IReadOnlyList<AiModelOption> GetDefaultModels(string provider) =>
+        NormalizeProvider(provider) switch
+        {
+            "Gemini" =>
+            [
+                new AiModelOption("gemini-helium", "Gemini Helium (preporučeno — brz i precizan)"),
+                new AiModelOption("gemini-3.8-flash", "Gemini 3.8 Flash"),
+                new AiModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite (najpovoljniji)"),
+                new AiModelOption("gemini-4-neon", "Gemini 4 Neon"),
+                new AiModelOption("gemini-4-carbon", "Gemini 4 Carbon (duboka analiza)")
+            ],
+            "OpenAI" =>
+            [
+                new AiModelOption("gpt-4.1-mini", "GPT-4.1 mini (brz i povoljan)"),
+                new AiModelOption("gpt-4.1", "GPT-4.1"),
+                new AiModelOption("gpt-4o-mini", "GPT-4o mini"),
+                new AiModelOption("gpt-4o", "GPT-4o"),
+                new AiModelOption("o4-mini", "o4-mini (razmišljanje)")
+            ],
+            "Anthropic" =>
+            [
+                new AiModelOption("claude-sonnet-5-6", "Claude Sonnet 5.6 (preporučeno)"),
+                new AiModelOption("claude-haiku-5-5", "Claude Haiku 5.5 (najbrži i najpovoljniji)"),
+                new AiModelOption("claude-opus-5-6", "Claude Opus 5.6 (složene analize)"),
+                new AiModelOption("claude-fable-5-2", "Claude Fable 5.2")
+            ],
+            _ => [new AiModelOption("mock", "Isključeno")]
+        };
+
     public static string NormalizeProvider(string? provider) =>
         (provider?.Trim().ToLowerInvariant()) switch
         {
@@ -651,9 +927,9 @@ public sealed class PlatformAiClient(
 
         return provider switch
         {
-            "Gemini" => "gemini-2.5-flash",
-            "OpenAI" => "gpt-4o-mini",
-            "Anthropic" => "claude-sonnet-4-5",
+            "Gemini" => "gemini-helium",
+            "OpenAI" => "gpt-4.1-mini",
+            "Anthropic" => "claude-sonnet-5-6",
             _ => "mock"
         };
     }

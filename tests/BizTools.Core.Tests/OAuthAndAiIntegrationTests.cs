@@ -162,12 +162,28 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         });
         Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
 
+        // 0. Dohvatanje aktivnih modela za Gemini bez ključa vraća trenutnu listu aktivnih modela (bez ugašenih 2.5 modela)
+        var modelsResp = await client.PostAsJsonAsync("/api/v1/admin/ai-settings/models", new
+        {
+            provider = "Gemini",
+            apiKey = (string?)null,
+            baseUrl = (string?)null
+        });
+        Assert.Equal(HttpStatusCode.OK, modelsResp.StatusCode);
+        var modelsJson = await modelsResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(modelsJson.GetProperty("ok").GetBoolean());
+        var modelIds = modelsJson.GetProperty("models").EnumerateArray()
+            .Select(m => m.GetProperty("id").GetString())
+            .ToList();
+        Assert.Contains("gemini-helium", modelIds);
+        Assert.DoesNotContain("gemini-2.5-flash", modelIds);
+
         // 1. Sačuvaj Gemini postavke sa testnim ključem -> ključ se šifruje i vraća maskiran
         var saveResp = await client.PutAsJsonAsync("/api/v1/admin/ai-settings", new SaveAiSettingsRequest(
             Provider: "Gemini",
             ApiKey: "AIzaSyTestSecretKey1234567890ABCD",
             ClearApiKey: false,
-            Model: "gemini-2.5-flash",
+            Model: "gemini-helium",
             BaseUrl: null,
             IsChatEnabled: true,
             DailyMessageLimitPerUser: 75));
@@ -175,7 +191,7 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         var saved = await saveResp.Content.ReadFromJsonAsync<AiSettingsDto>(JsonOpts);
         Assert.NotNull(saved);
         Assert.Equal("Gemini", saved!.Provider);
-        Assert.Equal("gemini-2.5-flash", saved.Model);
+        Assert.Equal("gemini-helium", saved.Model);
         Assert.True(saved.HasSavedApiKey);
         Assert.Equal("••••••ABCD", saved.ApiKeyMasked);
         Assert.Equal(75, saved.DailyMessageLimitPerUser);

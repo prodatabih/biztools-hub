@@ -33,6 +33,12 @@ public sealed class AiSettingsController(AiSettingsService settingsService) : Co
     [NoMcp("Testiranje konekcije ka eksternom LLM provajderu iz administratorske forme.")]
     public async Task<IActionResult> Test([FromBody] TestAiConnectionRequest req, CancellationToken ct) =>
         Ok(await settingsService.TestConnectionAsync(req, ct));
+
+    [HttpPost("models")]
+    [HasPermission(CorePermissions.AdminUsersWrite)]
+    [NoMcp("Dohvatanje liste trenutno aktivnih modela od odabranog AI provajdera iz administratorske forme.")]
+    public async Task<IActionResult> ListModels([FromBody] ListAiModelsRequest req, CancellationToken ct) =>
+        Ok(await settingsService.ListModelsAsync(req, ct));
 }
 
 /// <summary>
