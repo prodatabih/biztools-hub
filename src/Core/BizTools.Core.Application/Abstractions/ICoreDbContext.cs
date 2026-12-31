@@ -31,6 +31,9 @@ public interface ICoreDbContext
     DbSet<TenantAiSetting> TenantAiSettings { get; }
     DbSet<AiChatSession> AiChatSessions { get; }
     DbSet<AiChatMessage> AiChatMessages { get; }
+    DbSet<ChatUploadedFile> ChatUploadedFiles { get; }
+    DbSet<ChatUploadToken> ChatUploadTokens { get; }
+    DbSet<AiChatPendingAction> AiChatPendingActions { get; }
 
     Task<int> SaveChangesAsync(CancellationToken cancellationToken = default);
 }

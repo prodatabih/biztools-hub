@@ -6,6 +6,7 @@ using BizTools.Core.Contracts.Common;
 using BizTools.Modules.Bilans.Domain;
 using BizTools.Core.Contracts.Mcp;
 using BizTools.Core.Contracts.Modules;
+using BizTools.Core.Contracts.Platform;
 using BizTools.Core.Contracts.Security;
 
 using ModelContextProtocol.Server;
@@ -14,7 +15,7 @@ namespace BizTools.Modules.Bilans.Mcp;
 
 [McpServerToolType]
 [RequiresModule(BilansPermissions.ModuleKey)]
-public sealed class McpTrialBalanceTools(IMcpToolRunner runner, TrialBalanceService trialBalance)
+public sealed class McpTrialBalanceTools(IMcpToolRunner runner, TrialBalanceService trialBalance, IPlatformFileInbox fileInbox)
 {
     [McpMirrors(typeof(TrialBalanceController), nameof(TrialBalanceController.GetActive))]
     [HasAnyPermission(BilansPermissions.ImportsAssignedRead, BilansPermissions.ImportsAllRead)]
@@ -42,8 +43,8 @@ public sealed class McpTrialBalanceTools(IMcpToolRunner runner, TrialBalanceServ
 
     [McpMirrors(typeof(TrialBalanceController), nameof(TrialBalanceController.ImportRows))]
     [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
-    [McpServerTool(Name = "uvezi_bruto_bilans", ReadOnly = false, Title = "Uvezi bruto bilans")]
-    [Description("Uvozi novu verziju bruto bilansa za otvoreni period i automatski provjerava ravnotežu. Prije poziva pokaži korisniku firmu, period, broj konta i sume i traži izričitu potvrdu.")]
+    [McpServerTool(Name = "uvezi_bruto_bilans", ReadOnly = false, Title = "Uvezi bruto bilans (ručni redovi)")]
+    [Description("Uvozi ručno zadate stavke bruto bilansa. VAŽNO: za Excel (.xlsx), CSV ili XML fajlove NIKADA ne čitaj fajl u Pythonu — pozovi moji_ucitani_fajlovi ili kreiraj_link_za_ucitavanje_fajla, pa zatim uvezi_ucitani_bruto_bilans!")]
     public Task<string> UveziBrutoBilans(
         [Description("Id firme (GUID).")] Guid firmaId,
         [Description("Id fiskalnog perioda (GUID).")] Guid periodId,
@@ -53,4 +54,24 @@ public sealed class McpTrialBalanceTools(IMcpToolRunner runner, TrialBalanceServ
         CancellationToken ct = default) =>
         runner.RunAsync("uvezi_bruto_bilans", new { firmaId, periodId, nazivFajla, brojStavki = stavke.Count, nacin },
             () => trialBalance.ImportRowsAsync(new ImportTrialBalanceRowsRequest(firmaId, periodId, nazivFajla, nacin, stavke), ct), ct);
+
+    [McpMirrors(typeof(TrialBalanceController), nameof(TrialBalanceController.ImportFromUploadedFile))]
+    [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
+    [McpServerTool(Name = "uvezi_ucitani_bruto_bilans", ReadOnly = false, Title = "Uvezi bruto bilans iz Excel/CSV/XML fajla")]
+    [Description("Deterministički parsira i uvozi Excel (.xlsx/.xls), CSV ili XML fajl bruto bilansa koji je korisnik učitao u BizTools sandučić (fajlId iz moji_ucitani_fajlovi ili priloga poruke). Ako fajl još nije učitan, prvo pozovi kreiraj_link_za_ucitavanje_fajla.")]
+    public Task<string> UveziUcitaniBrutoBilans(
+        [Description("Id firme (GUID).")] Guid firmaId,
+        [Description("Id fiskalnog perioda (GUID).")] Guid periodId,
+        [Description("Id učitanog fajla (GUID) iz moji_ucitani_fajlovi ili priloga poruke.")] Guid fajlId,
+        [Description("Opcioni Id šablona mapiranja kolona (GUID).")] Guid? sablonId = null,
+        [Description("Način uvoza: Cumulative ili Periodic.")] TrialBalanceImportMode nacin = TrialBalanceImportMode.Cumulative,
+        CancellationToken ct = default) =>
+        runner.RunAsync("uvezi_ucitani_bruto_bilans", new { firmaId, periodId, fajlId, sablonId, nacin }, async () =>
+        {
+            var file = await fileInbox.OpenReadAsync(fajlId, firmaId, ct);
+            await using var stream = new MemoryStream(file.Content, writable: false);
+            var summary = await trialBalance.ImportFromFileAsync(firmaId, periodId, stream, file.Info.FileName, sablonId, nacin, ct);
+            await fileInbox.MarkProcessedAsync(fajlId, $"Uvezen bruto bilans ({summary.PeriodLabel}, ravnoteža: {(summary.IsBalanced ? "DA" : "NE")}).", ct);
+            return summary;
+        }, ct);
 }

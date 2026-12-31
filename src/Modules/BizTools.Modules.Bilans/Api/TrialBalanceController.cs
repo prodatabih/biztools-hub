@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http;
 using BizTools.Core.Contracts.Mcp;
+using BizTools.Core.Contracts.Platform;
 using BizTools.Modules.Bilans.Application.Services;
 using BizTools.Core.Contracts.Common;
 using BizTools.Modules.Bilans.Domain;
@@ -13,7 +14,7 @@ namespace BizTools.Modules.Bilans.Api;
 [ApiController]
 [RequiresModule(BilansPermissions.ModuleKey)]
 [Route("api/v1/bilans/trial-balance")]
-public sealed class TrialBalanceController(TrialBalanceService trialBalance) : ControllerBase
+public sealed class TrialBalanceController(TrialBalanceService trialBalance, IPlatformFileInbox fileInbox) : ControllerBase
 {
     [HttpGet]
     [HasAnyPermission(BilansPermissions.ImportsAssignedRead, BilansPermissions.ImportsAllRead)]
@@ -103,6 +104,27 @@ public sealed class TrialBalanceController(TrialBalanceService trialBalance) : C
         await using var stream = new MemoryStream(bytes, writable: false);
         var summary = await trialBalance.ImportFromFileAsync(
             request.TenantId, request.FiscalPeriodId, stream, request.FileName, request.TemplateId, request.ImportMode, ct);
+        return Created(string.Empty, summary);
+    }
+
+    public sealed record ImportUploadedTrialBalanceRequest(
+        Guid TenantId,
+        Guid FiscalPeriodId,
+        Guid FileId,
+        Guid? TemplateId = null,
+        TrialBalanceImportMode ImportMode = TrialBalanceImportMode.Cumulative);
+
+    [HttpPost("import-uploaded")]
+    [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
+    public async Task<ActionResult<TrialBalanceImportSummaryDto>> ImportFromUploadedFile(
+        [FromBody] ImportUploadedTrialBalanceRequest request,
+        CancellationToken ct = default)
+    {
+        var file = await fileInbox.OpenReadAsync(request.FileId, request.TenantId, ct);
+        await using var stream = new MemoryStream(file.Content, writable: false);
+        var summary = await trialBalance.ImportFromFileAsync(
+            request.TenantId, request.FiscalPeriodId, stream, file.Info.FileName, request.TemplateId, request.ImportMode, ct);
+        await fileInbox.MarkProcessedAsync(request.FileId, $"Uvezen bruto bilans ({summary.PeriodLabel}, ravnoteža: {(summary.IsBalanced ? "DA" : "NE")}).", ct);
         return Created(string.Empty, summary);
     }
 }

@@ -9,6 +9,7 @@ import { CorePermissions } from './core/lib/permissions';
 import { Layout } from './core/components/Layout';
 import { Spinner } from './core/components/ui';
 import { LandingPage } from './public/LandingPage';
+import { ChatFileUploadPage } from './public/ChatFileUploadPage';
 import {
   ChangePasswordPage,
   ForbiddenPage,
@@ -103,6 +104,7 @@ export function App() {
                 <Route path="/" element={<LandingPage />} />
                 <Route path="/prijava" element={<LoginPage />} />
                 <Route path="/reset-lozinke" element={<ResetPasswordPage />} />
+                <Route path="/ucitaj-fajl/:token" element={<ChatFileUploadPage />} />
                 <Route
                   path="/promjena-lozinke"
                   element={

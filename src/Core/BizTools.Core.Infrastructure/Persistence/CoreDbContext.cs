@@ -36,6 +36,9 @@ public sealed class CoreDbContext(DbContextOptions<CoreDbContext> options)
     public DbSet<TenantAiSetting> TenantAiSettings => Set<TenantAiSetting>();
     public DbSet<AiChatSession> AiChatSessions => Set<AiChatSession>();
     public DbSet<AiChatMessage> AiChatMessages => Set<AiChatMessage>();
+    public DbSet<ChatUploadedFile> ChatUploadedFiles => Set<ChatUploadedFile>();
+    public DbSet<ChatUploadToken> ChatUploadTokens => Set<ChatUploadToken>();
+    public DbSet<AiChatPendingAction> AiChatPendingActions => Set<AiChatPendingAction>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -329,6 +332,45 @@ public sealed class CoreDbContext(DbContextOptions<CoreDbContext> options)
             b.HasIndex(x => new { x.SessionId, x.CreatedAt });
             b.HasOne(x => x.Session)
                 .WithMany(s => s.Messages)
+                .HasForeignKey(x => x.SessionId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<ChatUploadedFile>(b =>
+        {
+            b.ToTable("chat_uploaded_files");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.FileName).HasMaxLength(260).IsRequired();
+            b.Property(x => x.ContentType).HasMaxLength(160).IsRequired();
+            b.Property(x => x.ProcessingSummary).HasMaxLength(500);
+            b.HasIndex(x => new { x.OwnerUserId, x.UploadedAt });
+            b.HasIndex(x => x.ChatSessionId);
+            b.HasIndex(x => x.ExpiresAt);
+        });
+
+        builder.Entity<ChatUploadToken>(b =>
+        {
+            b.ToTable("chat_upload_tokens");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.TokenHash).HasMaxLength(128).IsRequired();
+            b.Property(x => x.PurposeHint).HasMaxLength(300);
+            b.HasIndex(x => x.TokenHash).IsUnique();
+            b.HasIndex(x => x.ExpiresAt);
+        });
+
+        builder.Entity<AiChatPendingAction>(b =>
+        {
+            b.ToTable("ai_chat_pending_actions");
+            b.HasKey(x => x.Id);
+            b.Property(x => x.ToolName).HasMaxLength(120).IsRequired();
+            b.Property(x => x.ToolTitle).HasMaxLength(200).IsRequired();
+            b.Property(x => x.ArgumentsJson).IsRequired();
+            b.Property(x => x.Summary).HasMaxLength(1000).IsRequired();
+            b.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            b.HasIndex(x => new { x.SessionId, x.CreatedAt });
+            b.HasIndex(x => new { x.UserId, x.Status });
+            b.HasOne(x => x.Session)
+                .WithMany()
                 .HasForeignKey(x => x.SessionId)
                 .OnDelete(DeleteBehavior.Cascade);
         });

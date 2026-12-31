@@ -32,7 +32,7 @@ export async function apiRequest<T>(
   opts?: { suppressAuthRedirect?: boolean }
 ): Promise<T> {
   const headers = new Headers(options.headers);
-  if (options.body && !headers.has('Content-Type')) {
+  if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
@@ -546,13 +546,50 @@ export const coreApi = {
     apiRequest<AiChatSessionDetail>('/api/v1/ai/chat/sessions', { method: 'POST', body: JSON.stringify(body) }),
   getAiChatSession: (sessionId: string) =>
     apiRequest<AiChatSessionDetail>(`/api/v1/ai/chat/sessions/${sessionId}`),
-  sendAiChatMessage: (sessionId: string, body: { content: string; tenantId?: string | null }) =>
+  sendAiChatMessage: (sessionId: string, body: { content: string; tenantId?: string | null; fileIds?: string[] }) =>
     apiRequest<AiChatMessage>(`/api/v1/ai/chat/sessions/${sessionId}/messages`, {
       method: 'POST',
       body: JSON.stringify(body)
     }),
+  confirmAiChatAction: (sessionId: string, actionId: string) =>
+    apiRequest<AiChatPendingAction>(`/api/v1/ai/chat/sessions/${sessionId}/actions/${actionId}/confirm`, {
+      method: 'POST'
+    }),
+  cancelAiChatAction: (sessionId: string, actionId: string) =>
+    apiRequest<AiChatPendingAction>(`/api/v1/ai/chat/sessions/${sessionId}/actions/${actionId}/cancel`, {
+      method: 'POST'
+    }),
   deleteAiChatSession: (sessionId: string) =>
-    apiRequest<void>(`/api/v1/ai/chat/sessions/${sessionId}`, { method: 'DELETE' })
+    apiRequest<void>(`/api/v1/ai/chat/sessions/${sessionId}`, { method: 'DELETE' }),
+
+  // Sandučić fajlova za AI asistent i vanjski MCP chat
+  listChatFiles: (tenantId?: string | null, chatSessionId?: string | null) => {
+    const qs = new URLSearchParams();
+    if (tenantId) qs.set('tenantId', tenantId);
+    if (chatSessionId) qs.set('chatSessionId', chatSessionId);
+    const q = qs.toString();
+    return apiRequest<ChatUploadedFileInfo[]>(`/api/v1/chat-files${q ? `?${q}` : ''}`);
+  },
+  uploadChatFile: (file: File, tenantId?: string | null, chatSessionId?: string | null) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (tenantId) fd.append('tenantId', tenantId);
+    if (chatSessionId) fd.append('chatSessionId', chatSessionId);
+    return apiRequest<ChatUploadedFileInfo>('/api/v1/chat-files', { method: 'POST', body: fd });
+  },
+  deleteChatFile: (fileId: string) =>
+    apiRequest<void>(`/api/v1/chat-files/${fileId}`, { method: 'DELETE' }),
+  getPublicChatUploadStatus: (token: string) =>
+    apiRequest<ChatUploadTokenStatus>(`/api/v1/public/chat-upload/${encodeURIComponent(token)}`, {}, { suppressAuthRedirect: true }),
+  uploadPublicChatFile: (token: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return apiRequest<ChatUploadedFileInfo>(
+      `/api/v1/public/chat-upload/${encodeURIComponent(token)}`,
+      { method: 'POST', body: fd },
+      { suppressAuthRedirect: true }
+    );
+  }
 };
 
 export interface AiSettingsDto {
@@ -638,6 +675,7 @@ export interface AiChatStatusDto {
   dailyLimit: number;
   usedToday: number;
   availableReadToolsCount: number;
+  availableWriteToolsCount?: number;
 }
 
 export interface AiChatSessionSummary {
@@ -659,6 +697,44 @@ export interface AiChatMessage {
   createdAt: string;
 }
 
+export interface AiChatPendingAction {
+  id: string;
+  sessionId: string;
+  toolName: string;
+  toolTitle: string;
+  isDestructive: boolean;
+  argumentsJson: string;
+  summary: string;
+  status: 'Pending' | 'Executed' | 'Cancelled' | 'Failed' | string;
+  resultJson?: string | null;
+  createdAt: string;
+  expiresAt: string;
+  resolvedAt?: string | null;
+}
+
+export interface ChatUploadedFileInfo {
+  id: string;
+  tenantId?: string | null;
+  chatSessionId?: string | null;
+  fileName: string;
+  contentType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+  expiresAt: string;
+  processedAt?: string | null;
+  processingSummary?: string | null;
+}
+
+export interface ChatUploadTokenStatus {
+  isValid: boolean;
+  isConsumed: boolean;
+  isExpired: boolean;
+  purposeHint?: string | null;
+  tenantName?: string | null;
+  uploadedFileName?: string | null;
+  expiresAt?: string | null;
+}
+
 export interface AiChatSessionDetail {
   id: string;
   tenantId?: string | null;
@@ -666,4 +742,6 @@ export interface AiChatSessionDetail {
   createdAt: string;
   updatedAt: string;
   messages: AiChatMessage[];
+  pendingActions?: AiChatPendingAction[];
+  attachedFiles?: ChatUploadedFileInfo[];
 }

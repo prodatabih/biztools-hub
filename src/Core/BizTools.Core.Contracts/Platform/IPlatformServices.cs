@@ -120,3 +120,68 @@ public interface IEmailSender
 {
     Task SendAsync(string toEmail, string subject, string htmlBody, CancellationToken ct = default);
 }
+
+/// <summary>
+/// Metapodaci o fajlu učitanom kroz ugrađeni AI asistent ili javni jednokratni upload link za vanjski chat (MCP).
+/// </summary>
+public sealed record ChatUploadedFileInfo(
+    Guid Id,
+    Guid? TenantId,
+    Guid? ChatSessionId,
+    string FileName,
+    string ContentType,
+    long SizeBytes,
+    DateTimeOffset UploadedAt,
+    DateTimeOffset ExpiresAt,
+    DateTimeOffset? ProcessedAt,
+    string? ProcessingSummary);
+
+/// <summary>
+/// Sadržaj učitanog fajla za determinističko C# parsiranje u modulima.
+/// </summary>
+public sealed record ChatUploadedFileContent(
+    ChatUploadedFileInfo Info,
+    byte[] Content);
+
+/// <summary>
+/// Jednokratni vremenski ograničeni link za učitavanje fajla iz vanjskog chata (Gemini, ChatGPT, Claude).
+/// </summary>
+public sealed record ChatUploadLinkDto(
+    string UploadUrl,
+    DateTimeOffset ExpiresAt,
+    Guid? TenantId,
+    string? PurposeHint);
+
+/// <summary>
+/// Centralni privremeni sandučić za fajlove (Excel, CSV, XML, PDF) učitane kroz AI asistent ili vanjski MCP chat.
+/// Svaki modul čita fajl isključivo preko ovog ugovora (stroga izolacija po vlasniku i firmi).
+/// </summary>
+public interface IPlatformFileInbox
+{
+    Task<ChatUploadedFileInfo> SaveFileAsync(
+        Guid? tenantId,
+        Guid? chatSessionId,
+        string fileName,
+        string contentType,
+        Stream content,
+        CancellationToken ct = default);
+
+    Task<IReadOnlyList<ChatUploadedFileInfo>> ListMyFilesAsync(
+        Guid? tenantId = null,
+        Guid? chatSessionId = null,
+        CancellationToken ct = default);
+
+    Task<ChatUploadedFileContent> OpenReadAsync(
+        Guid fileId,
+        Guid? expectedTenantId = null,
+        CancellationToken ct = default);
+
+    Task MarkProcessedAsync(Guid fileId, string summary, CancellationToken ct = default);
+    Task DeleteAsync(Guid fileId, CancellationToken ct = default);
+
+    Task<ChatUploadLinkDto> CreateUploadLinkAsync(
+        Guid? tenantId,
+        string? purposeHint,
+        string baseUrl,
+        CancellationToken ct = default);
+}

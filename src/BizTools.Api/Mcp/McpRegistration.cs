@@ -92,7 +92,8 @@ public static class McpRegistration
             .WithTools<McpAccountTools>(McpOutput.Json)
             .WithTools<McpRegulatoryTools>(McpOutput.Json)
             .WithTools<McpAdminTools>(McpOutput.Json)
-            .WithTools<McpAuditTools>(McpOutput.Json);
+            .WithTools<McpAuditTools>(McpOutput.Json)
+            .WithTools<McpChatFileTools>(McpOutput.Json);
 
         // Automatska registracija MCP alata, promptova i resursa svih registrovanih IBizToolsModule modula
         var registeredModules = services

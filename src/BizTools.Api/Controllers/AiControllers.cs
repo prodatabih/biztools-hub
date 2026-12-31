@@ -111,6 +111,16 @@ public sealed class AiChatController(AiChatService chatService) : ControllerBase
         CancellationToken ct) =>
         Ok(await chatService.SendMessageAsync(sessionId, req, ct));
 
+    [HttpPost("sessions/{sessionId:guid}/actions/{actionId:guid}/confirm")]
+    [NoMcp("Korisnička potvrda pripremljene akcije upisa u ugrađenom web AI asistentu (Human-in-the-loop).")]
+    public async Task<IActionResult> ConfirmAction(Guid sessionId, Guid actionId, CancellationToken ct) =>
+        Ok(await chatService.ConfirmPendingActionAsync(sessionId, actionId, ct));
+
+    [HttpPost("sessions/{sessionId:guid}/actions/{actionId:guid}/cancel")]
+    [NoMcp("Otkazivanje pripremljene akcije upisa u ugrađenom web AI asistentu.")]
+    public async Task<IActionResult> CancelAction(Guid sessionId, Guid actionId, CancellationToken ct) =>
+        Ok(await chatService.CancelPendingActionAsync(sessionId, actionId, ct));
+
     [HttpDelete("sessions/{sessionId:guid}")]
     [NoMcp("Brisanje razgovora ugrađenog web AI asistenta.")]
     public async Task<IActionResult> DeleteSession(Guid sessionId, CancellationToken ct)

@@ -4,6 +4,7 @@ using BizTools.Modules.Bilans.Application.Abstractions;
 using BizTools.Modules.Bilans.Application.Services;
 using BizTools.Core.Contracts.Mcp;
 using BizTools.Core.Contracts.Modules;
+using BizTools.Core.Contracts.Platform;
 using BizTools.Core.Contracts.Security;
 using BizTools.Modules.Bilans.Domain;
 
@@ -13,7 +14,7 @@ namespace BizTools.Modules.Bilans.Mcp;
 
 [McpServerToolType]
 [RequiresModule(BilansPermissions.ModuleKey)]
-public sealed class McpLedgerTools(IMcpToolRunner runner, LedgerService ledger)
+public sealed class McpLedgerTools(IMcpToolRunner runner, LedgerService ledger, IPlatformFileInbox fileInbox)
 {
     [McpMirrors(typeof(LedgerController), nameof(LedgerController.Query))]
     [HasAnyPermission(BilansPermissions.ImportsAssignedRead, BilansPermissions.ImportsAllRead)]
@@ -59,8 +60,8 @@ public sealed class McpLedgerTools(IMcpToolRunner runner, LedgerService ledger)
 
     [McpMirrors(typeof(LedgerController), nameof(LedgerController.ImportRows))]
     [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
-    [McpServerTool(Name = "uvezi_karticu_konta", ReadOnly = false, Title = "Uvezi karticu konta")]
-    [Description("Uvozi stavke analitičke kartice konta za otvoreni period. Prije poziva pokaži korisniku firmu, period i broj knjiženja i traži izričitu potvrdu.")]
+    [McpServerTool(Name = "uvezi_karticu_konta", ReadOnly = false, Title = "Uvezi karticu konta (ručni redovi)")]
+    [Description("Uvozi ručno zadate stavke analitičke kartice konta (samo za manje liste). VAŽNO: za Excel (.xlsx) ili veće CSV fajlove NIKADA ne čitaj fajl u Pythonu niti prepisuj stavke — umjesto toga pozovi moji_ucitani_fajlovi ili kreiraj_link_za_ucitavanje_fajla, a zatim uvezi_ucitanu_karticu_konta!")]
     public Task<string> UveziKarticuKonta(
         [Description("Id firme (GUID).")] Guid firmaId,
         [Description("Id fiskalnog perioda (GUID).")] Guid periodId,
@@ -71,4 +72,24 @@ public sealed class McpLedgerTools(IMcpToolRunner runner, LedgerService ledger)
         CancellationToken ct = default) =>
         runner.RunAsync("uvezi_karticu_konta", new { firmaId, periodId, nazivFajla, brojStavki = stavke.Count, zamijeniPostojece, ukljucujePocetnoStanje },
             () => ledger.ImportRowsAsync(new ImportLedgerRowsRequest(firmaId, periodId, nazivFajla, zamijeniPostojece, stavke, ukljucujePocetnoStanje), ct), ct);
+
+    [McpMirrors(typeof(LedgerController), nameof(LedgerController.ImportFromUploadedFile))]
+    [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
+    [McpServerTool(Name = "uvezi_ucitanu_karticu_konta", ReadOnly = false, Title = "Uvezi glavnu knjigu / karticu konta iz Excel/CSV fajla")]
+    [Description("Deterministički parsira i uvozi cijeli Excel (.xlsx/.xls) ili CSV fajl glavne knjige / kartice konta koji je korisnik učitao u BizTools sandučić (fajlId iz moji_ucitani_fajlovi ili prilog u ugrađenom chatu). Ako fajl još nije učitan, prvo pozovi kreiraj_link_za_ucitavanje_fajla.")]
+    public Task<string> UveziUcitanuKarticuKonta(
+        [Description("Id firme (GUID).")] Guid firmaId,
+        [Description("Id fiskalnog perioda (GUID).")] Guid periodId,
+        [Description("Id učitanog fajla (GUID) iz moji_ucitani_fajlovi ili priloga poruke.")] Guid fajlId,
+        [Description("Zamijeni postojeće stavke za ista konta u periodu (podrazumijevano true).")] bool zamijeniPostojece = true,
+        [Description("Ako je true, fajl sadrži početno stanje (PS) pa aplikacija automatski generiše mjesečne i godišnji bruto bilans.")] bool ukljucujePocetnoStanje = false,
+        CancellationToken ct = default) =>
+        runner.RunAsync("uvezi_ucitanu_karticu_konta", new { firmaId, periodId, fajlId, zamijeniPostojece, ukljucujePocetnoStanje }, async () =>
+        {
+            var file = await fileInbox.OpenReadAsync(fajlId, firmaId, ct);
+            await using var stream = new MemoryStream(file.Content, writable: false);
+            var summary = await ledger.ImportFromFileAsync(firmaId, periodId, stream, file.Info.FileName, zamijeniPostojece, ukljucujePocetnoStanje, ct);
+            await fileInbox.MarkProcessedAsync(fajlId, $"Uvezena kartica konta ({summary.ImportedCount} stavki, {summary.DistinctAccounts} konta).", ct);
+            return summary;
+        }, ct);
 }

@@ -123,3 +123,60 @@ public sealed class AiChatMessage
     public string? Model { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
+
+/// <summary>
+/// Privremeno učitani fajl iz ugrađenog AI asistenta ili jednokratnog upload linka za vanjski MCP chat.
+/// </summary>
+public sealed class ChatUploadedFile
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid OwnerUserId { get; set; }
+    public Guid? TenantId { get; set; }
+    public Guid? ChatSessionId { get; set; }
+    public string FileName { get; set; } = string.Empty;
+    public string ContentType { get; set; } = "application/octet-stream";
+    public long SizeBytes { get; set; }
+    public byte[] Content { get; set; } = [];
+    public DateTimeOffset UploadedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? ProcessedAt { get; set; }
+    public string? ProcessingSummary { get; set; }
+}
+
+/// <summary>
+/// Jednokratni kriptografski token (SHA-256 hash) za učitavanje fajla iz vanjskog AI chata (Gemini, ChatGPT, Claude).
+/// </summary>
+public sealed class ChatUploadToken
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string TokenHash { get; set; } = string.Empty;
+    public Guid OwnerUserId { get; set; }
+    public Guid? TenantId { get; set; }
+    public string? PurposeHint { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset ExpiresAt { get; set; }
+    public Guid? UploadedFileId { get; set; }
+    public DateTimeOffset? ConsumedAt { get; set; }
+}
+
+/// <summary>
+/// Pripremljena akcija upisa/izmjene u ugrađenom AI asistentu koja čeka izričitu potvrdu korisnika (Human-in-the-loop).
+/// </summary>
+public sealed class AiChatPendingAction
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid SessionId { get; set; }
+    public AiChatSession Session { get; set; } = null!;
+    public Guid UserId { get; set; }
+    public Guid? TenantId { get; set; }
+    public string ToolName { get; set; } = string.Empty;
+    public string ToolTitle { get; set; } = string.Empty;
+    public bool IsDestructive { get; set; }
+    public string ArgumentsJson { get; set; } = "{}";
+    public string Summary { get; set; } = string.Empty;
+    public string Status { get; set; } = "Pending"; // Pending | Executed | Cancelled | Failed
+    public string? ResultJson { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? ResolvedAt { get; set; }
+}

@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http;
 using BizTools.Core.Contracts.Mcp;
+using BizTools.Core.Contracts.Platform;
 using BizTools.Modules.Bilans.Application.Services;
 using BizTools.Core.Contracts.Common;
 using BizTools.Core.Contracts.Modules;
@@ -13,7 +14,7 @@ namespace BizTools.Modules.Bilans.Api;
 [ApiController]
 [RequiresModule(BilansPermissions.ModuleKey)]
 [Route("api/v1/bilans/ledger")]
-public sealed class LedgerController(LedgerService ledger) : ControllerBase
+public sealed class LedgerController(LedgerService ledger, IPlatformFileInbox fileInbox) : ControllerBase
 {
     [HttpGet]
     [HasAnyPermission(BilansPermissions.ImportsAssignedRead, BilansPermissions.ImportsAllRead)]
@@ -118,6 +119,27 @@ public sealed class LedgerController(LedgerService ledger) : ControllerBase
 
         await using var stream = new MemoryStream(bytes, writable: false);
         var summary = await ledger.ImportFromFileAsync(request.TenantId, request.FiscalPeriodId, stream, request.FileName, request.ReplaceExisting, request.IncludesOpeningBalance, ct);
+        return Created(string.Empty, summary);
+    }
+
+    public sealed record ImportUploadedLedgerRequest(
+        Guid TenantId,
+        Guid FiscalPeriodId,
+        Guid FileId,
+        bool ReplaceExisting = true,
+        bool IncludesOpeningBalance = false);
+
+    [HttpPost("import-uploaded")]
+    [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
+    public async Task<ActionResult<LedgerImportSummaryDto>> ImportFromUploadedFile(
+        [FromBody] ImportUploadedLedgerRequest request,
+        CancellationToken ct = default)
+    {
+        var file = await fileInbox.OpenReadAsync(request.FileId, request.TenantId, ct);
+        await using var stream = new MemoryStream(file.Content, writable: false);
+        var summary = await ledger.ImportFromFileAsync(
+            request.TenantId, request.FiscalPeriodId, stream, file.Info.FileName, request.ReplaceExisting, request.IncludesOpeningBalance, ct);
+        await fileInbox.MarkProcessedAsync(request.FileId, $"Uvezena kartica konta ({summary.ImportedCount} stavki, {summary.DistinctAccounts} konta).", ct);
         return Created(string.Empty, summary);
     }
 }

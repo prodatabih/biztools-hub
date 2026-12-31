@@ -604,6 +604,133 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         Assert.DoesNotContain("kreiraj_korisnika", mcpToolsBody);
     }
 
+    [Fact]
+    public async Task ChatFileInbox_TokenizedUpload_BilansImportUploaded_AndFullChatTools_WorkEndToEnd()
+    {
+        var adminPwd = await EnsureAdminPasswordReadyAsync();
+        using var adminClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+
+        var loginResp = await adminClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = "admin@biztools.ba",
+            password = adminPwd,
+            rememberMe = false
+        });
+        Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
+
+        // 1. Ugrađeni AI asistent sada izlaže i alate za čitanje i alate za pisanje (Chat-First ERP)
+        var chatStatus = await adminClient.GetFromJsonAsync<JsonElement>("/api/v1/ai/chat/status");
+        Assert.True(chatStatus.GetProperty("availableReadToolsCount").GetInt32() > 10);
+        Assert.True(chatStatus.GetProperty("availableWriteToolsCount").GetInt32() > 10);
+
+        // 2. Kreiranje firme i fiskalnog perioda 2025
+        var suffix = Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
+        var tenantResp = await adminClient.PostAsJsonAsync("/api/v1/tenants", new
+        {
+            code = $"CF{suffix}",
+            name = $"ChatFile Firma {suffix} d.o.o.",
+            taxIdJib = $"420066{Random.Shared.Next(1000000, 9999999)}",
+            jurisdiction = "FBiH",
+            sizeCategory = "Small",
+            isVatPayer = true,
+            currency = "BAM"
+        });
+        Assert.Equal(HttpStatusCode.Created, tenantResp.StatusCode);
+        var tenantId = (await tenantResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var periodResp = await adminClient.PostAsJsonAsync("/api/v1/bilans/periods", new
+        {
+            tenantId,
+            year = 2025,
+            month = 0
+        });
+        Assert.Equal(HttpStatusCode.Created, periodResp.StatusCode);
+        var periodId = (await periodResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        // 3. Kreiranje jednokratnog upload linka za vanjski chat (Gemini/ChatGPT/Claude)
+        var linkResp = await adminClient.PostAsJsonAsync("/api/v1/chat-files/upload-link", new
+        {
+            tenantId,
+            purposeHint = "Glavna knjiga 2025"
+        });
+        Assert.Equal(HttpStatusCode.OK, linkResp.StatusCode);
+        var linkJson = await linkResp.Content.ReadFromJsonAsync<JsonElement>();
+        var uploadUrl = linkJson.GetProperty("uploadUrl").GetString()!;
+        Assert.Contains("/ucitaj-fajl/bt_up_", uploadUrl);
+        var uploadToken = uploadUrl.Split("/ucitaj-fajl/", StringSplitOptions.RemoveEmptyEntries)[1];
+
+        // 4. Neautorizovani klijent (telefon/browser) provjerava status i učitava CSV glavnu knjigu
+        using var publicClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = false
+        });
+
+        var tokenStatus = await publicClient.GetFromJsonAsync<JsonElement>($"/api/v1/public/chat-upload/{uploadToken}");
+        Assert.True(tokenStatus.GetProperty("isValid").GetBoolean());
+        Assert.False(tokenStatus.GetProperty("isConsumed").GetBoolean());
+
+        var csvContent =
+            "Konto;Naziv konta;Datum;Opis;Duguje;Potrazuje\n" +
+            "2000;Ziro racun;2025-01-01;Pocetno stanje;10000.00;0.00\n" +
+            "3000;Osnovni kapital;2025-01-01;Pocetno stanje;0.00;10000.00\n" +
+            "2110;Kupci u zemlji;2025-03-15;Faktura 1;2500.00;0.00\n" +
+            "6010;Prihodi od prodaje;2025-03-15;Faktura 1;0.00;2500.00\n";
+
+        using var form = new MultipartFormDataContent();
+        var fileBytes = new ByteArrayContent(Encoding.UTF8.GetBytes(csvContent));
+        fileBytes.Headers.ContentType = new MediaTypeHeaderValue("text/csv");
+        form.Add(fileBytes, "file", "GlavnaKnjiga_2025.csv");
+
+        var uploadResp = await publicClient.PostAsync($"/api/v1/public/chat-upload/{uploadToken}", form);
+        Assert.Equal(HttpStatusCode.Created, uploadResp.StatusCode);
+        var uploadedJson = await uploadResp.Content.ReadFromJsonAsync<JsonElement>();
+        var fileId = uploadedJson.GetProperty("id").GetGuid();
+        Assert.Equal("GlavnaKnjiga_2025.csv", uploadedJson.GetProperty("fileName").GetString());
+
+        // Ponovni upload sa istim jednokratnim tokenom mora biti odbijen (409 Conflict)
+        using var form2 = new MultipartFormDataContent();
+        form2.Add(new ByteArrayContent(Encoding.UTF8.GetBytes(csvContent)), "file", "Drugi.csv");
+        var replayResp = await publicClient.PostAsync($"/api/v1/public/chat-upload/{uploadToken}", form2);
+        Assert.Equal(HttpStatusCode.Conflict, replayResp.StatusCode);
+
+        // 5. Deterministički uvoz učitanog fajla kroz import-uploaded endpoint
+        var importResp = await adminClient.PostAsJsonAsync("/api/v1/bilans/ledger/import-uploaded", new
+        {
+            tenantId,
+            fiscalPeriodId = periodId,
+            fileId,
+            replaceExisting = true,
+            includesOpeningBalance = true
+        });
+        Assert.Equal(HttpStatusCode.Created, importResp.StatusCode);
+        var importJson = await importResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(4, importJson.GetProperty("importedCount").GetInt32());
+
+        // Fajl u listi je sada označen kao obrađen
+        var myFiles = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/chat-files?tenantId={tenantId}");
+        var matched = myFiles.EnumerateArray().First(f => f.GetProperty("id").GetGuid() == fileId);
+        Assert.Equal(JsonValueKind.String, matched.GetProperty("processedAt").ValueKind);
+
+        // 6. Provjera da /mcp izlaže svih 5 novih alata za fajlove i uvoz
+        var mcpTokenResp = await adminClient.PostAsJsonAsync("/api/v1/mcp/tokens", new { name = "Token ChatFile Test" });
+        Assert.Equal(HttpStatusCode.OK, mcpTokenResp.StatusCode);
+        var plainToken = (await mcpTokenResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("plaintextToken").GetString()!;
+
+        var mcpList = await SendMcpListToolsAsync(adminClient, plainToken);
+        Assert.Equal(HttpStatusCode.OK, mcpList.StatusCode);
+        var body = await mcpList.Content.ReadAsStringAsync();
+        Assert.Contains("moji_ucitani_fajlovi", body);
+        Assert.Contains("kreiraj_link_za_ucitavanje_fajla", body);
+        Assert.Contains("obrisi_ucitani_fajl", body);
+        Assert.Contains("uvezi_ucitanu_karticu_konta", body);
+        Assert.Contains("uvezi_ucitani_bruto_bilans", body);
+    }
+
     private async Task<string> EnsureAdminPasswordReadyAsync()
     {
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions

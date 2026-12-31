@@ -93,6 +93,8 @@ public static class CoreServiceCollectionExtensions
         services.AddHttpClient();
         services.AddSingleton<IPlatformAiClient, PlatformAiClient>();
         services.AddScoped<AiSettingsService>();
+        services.AddScoped<ChatFileInboxService>();
+        services.AddScoped<IPlatformFileInbox>(sp => sp.GetRequiredService<ChatFileInboxService>());
 
         services.AddScoped<McpTokenService>();
         services.AddScoped<DashboardService>();
