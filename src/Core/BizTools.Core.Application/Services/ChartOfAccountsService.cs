@@ -176,32 +176,46 @@ public sealed class ChartOfAccountsService(
         var incoming = accounts
             .Where(a => !string.IsNullOrWhiteSpace(a.Code))
             .GroupBy(a => a.Code.Trim(), StringComparer.Ordinal)
-            .Select(g => g.First())
+            .Select(g =>
+                g.FirstOrDefault(x => !IsPlaceholderAccountName(x.Code, x.Name)) ?? g.First())
             .ToList();
 
         if (incoming.Count == 0)
             return 0;
 
-        var existingCodes = (await db.CompanyAccounts
-            .AsNoTracking()
-            .Where(a => a.TenantId == tenantId)
-            .Select(a => a.Code)
-            .ToListAsync(ct))
-            .ToHashSet(StringComparer.Ordinal);
+        var incomingCodes = incoming.Select(a => a.Code.Trim()).ToList();
+        var existingByCode = await db.CompanyAccounts
+            .Where(a => a.TenantId == tenantId && incomingCodes.Contains(a.Code))
+            .ToDictionaryAsync(a => a.Code, StringComparer.Ordinal, ct);
 
         var added = 0;
+        var updated = 0;
         foreach (var item in incoming)
         {
             var code = item.Code.Trim();
-            if (code.Length > 20 || !char.IsDigit(code[0]) || existingCodes.Contains(code))
+            if (code.Length > 20 || !char.IsDigit(code[0]))
                 continue;
 
+            var cleanName = string.IsNullOrWhiteSpace(item.Name)
+                ? $"Konto {code}"
+                : (item.Name.Trim().Length > 200 ? item.Name.Trim()[..200] : item.Name.Trim());
+
+            if (existingByCode.TryGetValue(code, out var existing))
+            {
+                if (IsPlaceholderAccountName(code, existing.Name) && !IsPlaceholderAccountName(code, cleanName))
+                {
+                    existing.Name = cleanName;
+                    updated++;
+                }
+                continue;
+            }
+
             var (classDigit, groupCode, parentCode, inferredSide, inferredCategory) = InferFromCode(code);
-            db.CompanyAccounts.Add(new CompanyAccount
+            var created = new CompanyAccount
             {
                 TenantId = tenantId,
                 Code = code,
-                Name = string.IsNullOrWhiteSpace(item.Name) ? $"Konto {code}" : item.Name.Trim(),
+                Name = cleanName,
                 ClassDigit = classDigit,
                 GroupCode = groupCode,
                 ParentCode = parentCode,
@@ -211,16 +225,25 @@ public sealed class ChartOfAccountsService(
                 IsFromTemplate = false,
                 IsActive = true,
                 CreatedAt = DateTimeOffset.UtcNow
-            });
-
-            existingCodes.Add(code);
+            };
+            db.CompanyAccounts.Add(created);
+            existingByCode[code] = created;
             added++;
         }
 
-        if (added > 0)
+        if (added > 0 || updated > 0)
             await db.SaveChangesAsync(ct);
 
         return added;
+    }
+
+    private static bool IsPlaceholderAccountName(string code, string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return true;
+        var n = name.Trim();
+        var c = code.Trim();
+        return n.Equals(c, StringComparison.OrdinalIgnoreCase)
+               || n.Equals($"Konto {c}", StringComparison.OrdinalIgnoreCase);
     }
 
     private static string ValidateAccountCode(string rawCode)

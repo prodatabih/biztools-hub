@@ -273,39 +273,74 @@ public sealed class PartnerService(
     {
         await scopeService.EnsureCanReadTenantAsync(tenantId, ct);
 
-        var jib = NormalizeOptional(request.TaxIdJib);
-        var erpCode = NormalizeOptional(request.ExternalErpCode);
-        var name = NormalizeOptional(request.Name);
+        var jib = TruncateOptional(request.TaxIdJib, 20);
+        var erpCode = TruncateOptional(request.ExternalErpCode, 64);
+        var name = TruncateOptional(request.Name, 200);
+
+        if (jib is null && erpCode is null && name is null)
+            return null;
 
         Partner? found = null;
 
         // 1. Prioritet: JIB
         if (jib is not null)
-            found = await db.Partners.AsNoTracking().FirstOrDefaultAsync(p => p.TenantId == tenantId && p.TaxIdJib == jib, ct);
+            found = await db.Partners.FirstOrDefaultAsync(p => p.TenantId == tenantId && p.TaxIdJib == jib, ct);
 
-        // 2. Prioritet: ExternalErpCode
+        // 2. Prioritet: ExternalErpCode ili šifra partnera
         if (found is null && erpCode is not null)
-            found = await db.Partners.AsNoTracking().FirstOrDefaultAsync(p => p.TenantId == tenantId && p.ExternalErpCode == erpCode, ct);
+            found = await db.Partners.FirstOrDefaultAsync(p => p.TenantId == tenantId && (p.ExternalErpCode == erpCode || p.Code == erpCode), ct);
 
         // 3. Prioritet: tačan naziv (case-insensitive)
         if (found is null && name is not null)
         {
             var lowered = name.ToLowerInvariant();
-            found = await db.Partners.AsNoTracking().FirstOrDefaultAsync(p => p.TenantId == tenantId && p.Name.ToLower() == lowered, ct);
+            found = await db.Partners.FirstOrDefaultAsync(p => p.TenantId == tenantId && p.Name.ToLower() == lowered, ct);
         }
 
         if (found is not null)
-            return MapSummary(found);
+        {
+            // Ako je partner ranije kreiran samo na osnovu šifre (npr. "Partner 1042"), a sada imamo pravi naziv ili ERP šifru, dopuni zapis
+            if (request.CreateIfMissing)
+            {
+                var changed = false;
+                if (name is not null && found.Name.StartsWith("Partner ", StringComparison.OrdinalIgnoreCase) && !name.StartsWith("Partner ", StringComparison.OrdinalIgnoreCase))
+                {
+                    found.Name = name;
+                    changed = true;
+                }
+                if (erpCode is not null && string.IsNullOrWhiteSpace(found.ExternalErpCode))
+                {
+                    found.ExternalErpCode = erpCode;
+                    changed = true;
+                }
+                if (request.IsCustomer && !found.IsCustomer)
+                {
+                    found.IsCustomer = true;
+                    changed = true;
+                }
+                if (request.IsSupplier && !found.IsSupplier)
+                {
+                    found.IsSupplier = true;
+                    changed = true;
+                }
+                if (changed)
+                    await db.SaveChangesAsync(ct);
+            }
 
-        if (!request.CreateIfMissing || name is null)
+            return MapSummary(found);
+        }
+
+        if (!request.CreateIfMissing)
             return null;
+
+        var effectiveName = name ?? (jib is not null ? $"Partner {jib}" : $"Partner {erpCode}");
 
         await scopeService.EnsureCanWriteTenantAsync(tenantId, ct);
 
         var generatedCode = await GenerateNextCodeAsync(tenantId, ct);
         var created = await CreateAsync(tenantId, new SavePartnerRequest(
             Code: generatedCode,
-            Name: name,
+            Name: effectiveName,
             TaxIdJib: jib,
             VatNumber: null,
             IsCustomer: request.IsCustomer || !request.IsSupplier,
@@ -326,6 +361,15 @@ public sealed class PartnerService(
             created.Id, created.TenantId, created.Code, created.Name, created.TaxIdJib, created.VatNumber,
             created.IsCustomer, created.IsSupplier, created.IsBank, created.IsInstitution,
             created.City, created.Country, created.DefaultPaymentTermsDays, created.ExternalErpCode, created.IsActive);
+    }
+
+    private static string? TruncateOptional(string? value, int maxLen)
+    {
+        var t = NormalizeOptional(value);
+        if (t is null) return null;
+        if (t is "-" or "—" or "–" or "0" or "00" or "000" or "N/A" or "n/a")
+            return null;
+        return t.Length > maxLen ? t[..maxLen] : t;
     }
 
     private async Task<string> GenerateNextCodeAsync(Guid tenantId, CancellationToken ct)

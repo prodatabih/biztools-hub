@@ -28,7 +28,9 @@ public sealed class LedgerController(LedgerService ledger, IPlatformFileInbox fi
         [FromQuery] int limit = 500,
         CancellationToken ct = default)
     {
-        return Ok(await ledger.QueryEntriesAsync(tenantId, fiscalPeriodId, accountCode, dateFrom, dateTo, partner, limit, ct));
+        var (items, totalCount) = await ledger.QueryEntriesWithTotalAsync(tenantId, fiscalPeriodId, accountCode, dateFrom, dateTo, partner, limit, ct);
+        Response.Headers["X-Total-Count"] = totalCount.ToString();
+        return Ok(items);
     }
 
     [HttpGet("aging")]

@@ -95,7 +95,8 @@ public sealed record ParsedLedgerRow(
     decimal RunningBalance,
     string? CostCenter = null,
     string? ProfitCenter = null,
-    string? ProjectCode = null);
+    string? ProjectCode = null,
+    string? AccountName = null);
 
 public interface IDocumentTextExtractor
 {

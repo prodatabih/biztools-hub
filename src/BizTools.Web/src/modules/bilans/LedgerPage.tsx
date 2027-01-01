@@ -47,6 +47,7 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
   const [partner, setPartner] = useState('');
   const [dateFrom, setDateFrom] = useState<string | null>(null);
   const [dateTo, setDateTo] = useState<string | null>(null);
+  const [limit, setLimit] = useState<number>(500);
   const [agingSide, setAgingSide] = useState<'Receivables' | 'Payables'>('Receivables');
   const [partnerSide, setPartnerSide] = useState<'Customers' | 'Suppliers'>('Customers');
   const [pendingFile, setPendingFile] = useState<File | null>(null);
@@ -67,15 +68,23 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
   }, [periodsQuery.data, periodId]);
 
   const entriesQuery = useQuery({
-    queryKey: ['ledger-entries', tenantId, periodId, accountCode, partner, dateFrom, dateTo],
+    queryKey: ['ledger-entries', tenantId, periodId, accountCode, partner, dateFrom, dateTo, limit],
     enabled: Boolean(tenantId && periodId && tab === 'entries'),
-    queryFn: () => {
-      const qs = new URLSearchParams({ tenantId, fiscalPeriodId: periodId });
+    queryFn: async () => {
+      const qs = new URLSearchParams({ tenantId, fiscalPeriodId: periodId, limit: String(limit) });
       if (accountCode.trim()) qs.set('accountCode', accountCode.trim());
       if (partner.trim()) qs.set('partner', partner.trim());
       if (dateFrom) qs.set('dateFrom', dateFrom);
       if (dateTo) qs.set('dateTo', dateTo);
-      return apiFetch<LedgerEntryItem[]>(`/api/v1/bilans/ledger?${qs.toString()}`);
+      const res = await fetch(`/api/v1/bilans/ledger?${qs.toString()}`, { credentials: 'same-origin' });
+      if (!res.ok) {
+        const problem = await res.json().catch(() => null);
+        throw new ApiError(res.status, problem?.detail || 'Učitavanje kartice nije uspjelo.', problem?.code || `HTTP_${res.status}`);
+      }
+      const items = (await res.json()) as LedgerEntryItem[];
+      const totalHeader = Number(res.headers.get('X-Total-Count'));
+      const totalCount = Number.isFinite(totalHeader) && totalHeader >= items.length ? totalHeader : items.length;
+      return { items, totalCount };
     },
   });
 
@@ -119,14 +128,20 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
       qc.invalidateQueries({ queryKey: ['exec-kpis'] });
       qc.invalidateQueries({ queryKey: ['ctrl-pnl'] });
       qc.invalidateQueries({ queryKey: ['ctrl-wc'] });
+      qc.invalidateQueries({ queryKey: ['core', 'partners'] });
+      qc.invalidateQueries({ queryKey: ['core', 'accounts'] });
 
+      const partnerNote =
+        sum.matchedCorePartnersCount && sum.matchedCorePartnersCount > 0
+          ? `, ${sum.matchedCorePartnersCount} u registru partnera`
+          : '';
       const tbNote =
         sum.generatedTrialBalancesCount && sum.generatedTrialBalancesCount > 0
           ? ` Automatski generisani bruto bilansi za ${sum.generatedTrialBalancesCount} perioda (${(sum.generatedTrialBalancePeriods ?? []).join(', ')}).`
           : '';
       setNotice({
         tone: 'good',
-        text: `✓ Uvezeno ${sum.importedCount} knjiženja (${sum.distinctAccounts} konta, ${sum.distinctPartners} partnera) iz fajla „${sum.fileName}“.${tbNote}`,
+        text: `✓ Uvezeno ${sum.importedCount} knjiženja (${sum.distinctAccounts} konta${partnerNote}) iz fajla „${sum.fileName}“.${tbNote}`,
       });
     },
     onError: (err) => {
@@ -190,18 +205,29 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
         {tab === 'entries' && (
           <>
             <Toolbar>
-              <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div className="grid w-full grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <Field label="Konto / prefiks" htmlFor="lg-acc">
                   <Input id="lg-acc" value={accountCode} onChange={(e) => setAccountCode(e.target.value)} placeholder="npr. 2110, 432" />
                 </Field>
-                <Field label="Partner" htmlFor="lg-partner">
-                  <Input id="lg-partner" value={partner} onChange={(e) => setPartner(e.target.value)} placeholder="Naziv partnera…" />
+                <Field label="Partner (naziv ili šifra)" htmlFor="lg-partner">
+                  <Input id="lg-partner" value={partner} onChange={(e) => setPartner(e.target.value)} placeholder="Naziv ili šifra…" />
                 </Field>
                 <Field label="Datum od" htmlFor="lg-from">
                   <DateInput id="lg-from" value={dateFrom} onChange={setDateFrom} />
                 </Field>
                 <Field label="Datum do" htmlFor="lg-to">
                   <DateInput id="lg-to" value={dateTo} onChange={setDateTo} />
+                </Field>
+                <Field label="Limit prikaza" htmlFor="lg-limit">
+                  <Select id="lg-limit" value={String(limit)} onChange={(e) => setLimit(Number(e.target.value))}>
+                    <option value="100">100 stavki</option>
+                    <option value="250">250 stavki</option>
+                    <option value="500">500 stavki</option>
+                    <option value="1000">1.000 stavki</option>
+                    <option value="2500">2.500 stavki</option>
+                    <option value="5000">5.000 stavki</option>
+                    <option value="10000">10.000 stavki (maks.)</option>
+                  </Select>
                 </Field>
               </div>
             </Toolbar>
@@ -210,40 +236,63 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
               <Spinner />
             ) : entriesQuery.isError ? (
               <div className="p-4"><ErrorNotice error={entriesQuery.error} onRetry={() => entriesQuery.refetch()} /></div>
-            ) : !entriesQuery.data || entriesQuery.data.length === 0 ? (
+            ) : !entriesQuery.data || entriesQuery.data.items.length === 0 ? (
               <EmptyState
                 title="Nema knjiženja za odabrani filter"
                 description="Uvezite XLSX ili CSV karticu konta ili proširite filter pretrage."
               />
             ) : (
-              <Table>
-                <thead>
-                  <tr>
-                    <Th>Konto</Th>
-                    <Th>Datum</Th>
-                    <Th>Valuta</Th>
-                    <Th>Nalog</Th>
-                    <Th>Partner</Th>
-                    <Th>Opis</Th>
-                    <Th numeric>Duguje</Th>
-                    <Th numeric>Potražuje</Th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {entriesQuery.data.map((e) => (
-                    <Tr key={e.id}>
-                      <Td className="font-mono text-xs">{e.accountCode}</Td>
-                      <Td className="tabular text-xs whitespace-nowrap">{formatDate(e.postingDate)}</Td>
-                      <Td className="tabular text-xs whitespace-nowrap text-ink-soft">{formatDate(e.dueDate)}</Td>
-                      <Td className="font-mono text-xs">{formatEmpty(e.documentNumber)}</Td>
-                      <Td className="font-medium">{formatEmpty(e.partnerName)}</Td>
-                      <Td className="text-ink-soft">{formatEmpty(e.description)}</Td>
-                      <Td numeric>{formatDecimal(e.debit)}</Td>
-                      <Td numeric>{formatDecimal(e.credit)}</Td>
-                    </Tr>
-                  ))}
-                </tbody>
-              </Table>
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-rule bg-surface-2 px-4 py-2 text-xs text-ink-soft">
+                  <span className="tabular">
+                    Prikazano <strong className="text-ink">{entriesQuery.data.items.length}</strong> od ukupno{' '}
+                    <strong className="text-ink">{entriesQuery.data.totalCount}</strong> stavki
+                  </span>
+                  {entriesQuery.data.totalCount > entriesQuery.data.items.length && limit < 10000 && (
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        const target = [100, 250, 500, 1000, 2500, 5000, 10000].find(
+                          (v) => v >= entriesQuery.data!.totalCount
+                        ) ?? 10000;
+                        setLimit(target);
+                      }}
+                    >
+                      {entriesQuery.data.totalCount <= 10000
+                        ? `Prikaži sve (${entriesQuery.data.totalCount})`
+                        : 'Povećaj na 10.000'}
+                    </Button>
+                  )}
+                </div>
+                <Table>
+                  <thead>
+                    <tr>
+                      <Th>Konto</Th>
+                      <Th>Datum</Th>
+                      <Th>Valuta</Th>
+                      <Th>Nalog</Th>
+                      <Th>Partner</Th>
+                      <Th>Opis</Th>
+                      <Th numeric>Duguje</Th>
+                      <Th numeric>Potražuje</Th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {entriesQuery.data.items.map((e) => (
+                      <Tr key={e.id}>
+                        <Td className="font-mono text-xs">{e.accountCode}</Td>
+                        <Td className="tabular text-xs whitespace-nowrap">{formatDate(e.postingDate)}</Td>
+                        <Td className="tabular text-xs whitespace-nowrap text-ink-soft">{formatDate(e.dueDate)}</Td>
+                        <Td className="font-mono text-xs">{formatEmpty(e.documentNumber)}</Td>
+                        <Td className="font-medium">{formatEmpty(e.partnerName || e.partnerId)}</Td>
+                        <Td className="text-ink-soft">{formatEmpty(e.description)}</Td>
+                        <Td numeric>{formatDecimal(e.debit)}</Td>
+                        <Td numeric>{formatDecimal(e.credit)}</Td>
+                      </Tr>
+                    ))}
+                  </tbody>
+                </Table>
+              </>
             )}
           </>
         )}

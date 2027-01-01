@@ -27,7 +27,7 @@ public sealed class McpLedgerTools(IMcpToolRunner runner, LedgerService ledger, 
         [Description("Opcioni početni datum knjiženja (ISO yyyy-MM-dd).")] DateOnly? od = null,
         [Description("Opcioni završni datum knjiženja (ISO yyyy-MM-dd).")] DateOnly? @do = null,
         [Description("Opcioni dio naziva partnera.")] string? partner = null,
-        [Description("Maksimalan broj redova (1–500).")] int limit = 200,
+        [Description("Maksimalan broj redova (1–10000, podrazumijevano 200).")] int limit = 200,
         CancellationToken ct = default) =>
         runner.RunAsync("kartica_konta", new { firmaId, periodId, konto, od, @do, partner, limit },
             () => ledger.QueryEntriesAsync(firmaId, periodId, konto, od, @do, partner, limit, ct), ct);

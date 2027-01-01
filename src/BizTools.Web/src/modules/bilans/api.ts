@@ -453,6 +453,7 @@ export interface LedgerImportSummary {
   distinctPartners: number;
   generatedTrialBalancesCount?: number;
   generatedTrialBalancePeriods?: string[] | null;
+  matchedCorePartnersCount?: number;
 }
 
 export interface BulkCreatePeriodsResult {

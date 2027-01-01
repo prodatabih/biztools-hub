@@ -125,7 +125,7 @@ public sealed class LedgerService(
                 db.LedgerEntries.RemoveRange(existing);
         }
 
-        // Automatsko uparivanje partnera sa centralnim šifarnikom core.partners (JIB -> ExternalErpCode -> Naziv)
+        // Automatsko uparivanje i dodavanje partnera u centralni šifarnik core.partners (JIB -> ExternalErpCode -> Naziv)
         var partnerCache = new Dictionary<string, Guid?>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in request.Rows)
         {
@@ -146,12 +146,28 @@ public sealed class LedgerService(
                     TaxIdJib: looksLikeJib ? pid : null,
                     ExternalErpCode: looksLikeJib ? null : pid,
                     Name: pname,
-                    CreateIfMissing: false,
+                    CreateIfMissing: true,
                     IsCustomer: acc.StartsWith("2", StringComparison.Ordinal),
                     IsSupplier: acc.StartsWith("4", StringComparison.Ordinal)),
                 ct);
 
             partnerCache[cacheKey] = resolved?.Id;
+        }
+
+        // Prepoznati nazivi konta iz dokumenta (ako kolona Naziv konta ili "2110 - Naziv" postoji u fajlu)
+        var importedAccountNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in request.Rows)
+        {
+            var code = r.AccountCode.Trim();
+            if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(r.AccountName))
+                continue;
+            var candidate = r.AccountName.Trim();
+            if (!importedAccountNames.ContainsKey(code) &&
+                !candidate.Equals(code, StringComparison.OrdinalIgnoreCase) &&
+                !candidate.Equals($"Konto {code}", StringComparison.OrdinalIgnoreCase))
+            {
+                importedAccountNames[code] = candidate;
+            }
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -189,12 +205,14 @@ public sealed class LedgerService(
         db.LedgerEntries.AddRange(entities);
         await db.SaveChangesAsync(ct);
 
-        // Automatska registracija konta iz analitičkih kartica u core.company_accounts
+        // Automatska registracija konta (sa prepoznatim nazivima iz dokumenta) u core.company_accounts
         var distinctAccounts = entities
             .Select(e => e.AccountCode)
             .Where(c => !string.IsNullOrWhiteSpace(c))
             .Distinct(StringComparer.OrdinalIgnoreCase)
-            .Select(c => new RegisterImportedAccountItem(c, $"Konto {c}"))
+            .Select(c => new RegisterImportedAccountItem(
+                c,
+                importedAccountNames.TryGetValue(c, out var accName) ? accName : $"Konto {c}"))
             .ToList();
         if (distinctAccounts.Count > 0)
         {
@@ -205,7 +223,7 @@ public sealed class LedgerService(
         if (request.IncludesOpeningBalance)
         {
             generatedPeriods = await GenerateTrialBalancesFromLedgerEntriesAsync(
-                request.TenantId, request.FileName, entities, ct);
+                request.TenantId, request.FileName, entities, importedAccountNames, ct);
         }
 
         var matchedCorePartners = entities
@@ -250,16 +268,34 @@ public sealed class LedgerService(
         Guid tenantId,
         string sourceFileName,
         IReadOnlyList<LedgerEntry> entries,
+        IReadOnlyDictionary<string, string> importedAccountNames,
         CancellationToken ct)
     {
         var generated = new List<string>();
 
-        // Učitaj poznate nazive konta iz postojećih bruto bilansa firme (ako postoje)
-        var knownNames = await db.TrialBalanceLines.AsNoTracking()
+        // Učitaj poznate nazive konta: prvo iz Kontnog plana firme, zatim iz postojećih bruto bilansa, a prioritet imaju nazivi iz novog fajla
+        var knownNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        var companyAccounts = await chartOfAccounts.ListAsync(tenantId, null, ct);
+        foreach (var ca in companyAccounts)
+        {
+            if (!string.IsNullOrWhiteSpace(ca.Name))
+                knownNames[ca.Code] = ca.Name;
+        }
+
+        var existingTbNames = await db.TrialBalanceLines.AsNoTracking()
             .Where(l => l.TenantId == tenantId)
             .GroupBy(l => l.AccountCode)
             .Select(g => new { Code = g.Key, Name = g.Select(x => x.AccountName).FirstOrDefault() })
-            .ToDictionaryAsync(x => x.Code, x => x.Name ?? x.Code, StringComparer.OrdinalIgnoreCase, ct);
+            .ToListAsync(ct);
+        foreach (var row in existingTbNames)
+        {
+            if (!string.IsNullOrWhiteSpace(row.Name) && !knownNames.ContainsKey(row.Code))
+                knownNames[row.Code] = row.Name;
+        }
+
+        foreach (var kv in importedAccountNames)
+            knownNames[kv.Key] = kv.Value;
 
         foreach (var yearGroup in entries.GroupBy(e => e.PostingDate.Year).OrderBy(g => g.Key))
         {
@@ -392,11 +428,25 @@ public sealed class LedgerService(
         int limit = 500,
         CancellationToken ct = default)
     {
+        var (items, _) = await QueryEntriesWithTotalAsync(tenantId, fiscalPeriodId, accountCode, dateFrom, dateTo, partner, limit, ct);
+        return items;
+    }
+
+    public async Task<(IReadOnlyList<LedgerEntryDto> Items, int TotalCount)> QueryEntriesWithTotalAsync(
+        Guid tenantId,
+        Guid? fiscalPeriodId = null,
+        string? accountCode = null,
+        DateOnly? dateFrom = null,
+        DateOnly? dateTo = null,
+        string? partner = null,
+        int limit = 500,
+        CancellationToken ct = default)
+    {
         if (!await tenantScope.CanAccessTenantAsync(tenantId, ct))
             throw DomainException.NotFound("TENANT_NOT_FOUND", "Firma nije pronađena.");
 
         var allowedYear = await tenantScope.GetAllowedFiscalYearAsync(tenantId, ct);
-        var clamped = Math.Clamp(limit, 1, 500);
+        var clamped = Math.Clamp(limit, 1, 10000);
         var query = db.LedgerEntries.AsNoTracking().Where(e => e.TenantId == tenantId);
 
         if (allowedYear.HasValue)
@@ -430,10 +480,14 @@ public sealed class LedgerService(
         if (!string.IsNullOrWhiteSpace(partner))
         {
             var term = partner.Trim().ToLower();
-            query = query.Where(e => e.PartnerName != null && e.PartnerName.ToLower().Contains(term));
+            query = query.Where(e =>
+                (e.PartnerName != null && e.PartnerName.ToLower().Contains(term)) ||
+                (e.PartnerId != null && e.PartnerId.ToLower().Contains(term)));
         }
 
-        return await query
+        var totalCount = await query.CountAsync(ct);
+
+        var items = await query
             .OrderByDescending(e => e.PostingDate)
             .ThenBy(e => e.AccountCode)
             .Take(clamped)
@@ -442,6 +496,8 @@ public sealed class LedgerService(
                 e.DocumentNumber, e.PartnerId, e.PartnerName, e.Description,
                 e.Debit, e.Credit, e.RunningBalance, e.CostCenter, e.ProfitCenter, e.ProjectCode, e.CorePartnerId))
             .ToListAsync(ct);
+
+        return (items, totalCount);
     }
 
     public async Task<AgingSummaryDto> ComputeAgingAsync(

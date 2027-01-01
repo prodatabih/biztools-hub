@@ -675,11 +675,13 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         Assert.False(tokenStatus.GetProperty("isConsumed").GetBoolean());
 
         var csvContent =
-            "Konto;Naziv konta;Datum;Opis;Duguje;Potrazuje\n" +
-            "2000;Ziro racun;2025-01-01;Pocetno stanje;10000.00;0.00\n" +
-            "3000;Osnovni kapital;2025-01-01;Pocetno stanje;0.00;10000.00\n" +
-            "2110;Kupci u zemlji;2025-03-15;Faktura 1;2500.00;0.00\n" +
-            "6010;Prihodi od prodaje;2025-03-15;Faktura 1;0.00;2500.00\n";
+            "Konto;Naziv konta;Datum;Sifra partnera;Partner;Opis;Duguje;Potrazuje\n" +
+            "2000;Ziro racun KM;2025-01-01;;;Pocetno stanje;10000.00;0.00\n" +
+            "3000;Osnovni kapital;2025-01-01;;;Pocetno stanje;0.00;10000.00\n" +
+            "2110;Kupci u zemlji;2025-03-15;K-1042;BINGO d.o.o. Tuzla;Faktura 1;2500.00;0.00\n" +
+            "4320 - Dobavljaci u zemlji;;2025-03-16;4200123456789;ENERGOINVEST d.d.;Ulazna faktura;0.00;1500.00\n" +
+            "2110;Kupci u zemlji;2025-03-18;ERP-998;;Faktura bez naziva partnera;500.00;0.00\n" +
+            "6010;Prihodi od prodaje;2025-03-15;;;Faktura 1;0.00;3000.00\n";
 
         using var form = new MultipartFormDataContent();
         var fileBytes = new ByteArrayContent(Encoding.UTF8.GetBytes(csvContent));
@@ -709,7 +711,36 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         });
         Assert.Equal(HttpStatusCode.Created, importResp.StatusCode);
         var importJson = await importResp.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(4, importJson.GetProperty("importedCount").GetInt32());
+        Assert.Equal(6, importJson.GetProperty("importedCount").GetInt32());
+        Assert.Equal(3, importJson.GetProperty("matchedCorePartnersCount").GetInt32());
+
+        // 5a. Provjera da su prepoznati NAZIVI konta upisani u Kontni plan firme (uključujući "4320 - Dobavljaci u zemlji")
+        var accounts = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/tenants/{tenantId}/accounts");
+        var accMap = accounts.EnumerateArray()
+            .ToDictionary(a => a.GetProperty("code").GetString()!, a => a.GetProperty("name").GetString()!);
+        Assert.Equal("Ziro racun KM", accMap["2000"]);
+        Assert.Equal("Kupci u zemlji", accMap["2110"]);
+        Assert.Equal("Dobavljaci u zemlji", accMap["4320"]);
+
+        // 5b. Provjera da su sva 3 partnera (naziv+šifra, JIB+naziv, samo šifra) automatski dodata u registar partnera
+        var partners = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/tenants/{tenantId}/partners");
+        var partnerList = partners.EnumerateArray().ToList();
+        Assert.Contains(partnerList, p =>
+            p.GetProperty("name").GetString() == "BINGO d.o.o. Tuzla" &&
+            p.GetProperty("externalErpCode").GetString() == "K-1042");
+        Assert.Contains(partnerList, p =>
+            p.GetProperty("name").GetString() == "ENERGOINVEST d.d." &&
+            p.GetProperty("taxIdJib").GetString() == "4200123456789");
+        Assert.Contains(partnerList, p =>
+            p.GetProperty("name").GetString() == "Partner ERP-998" &&
+            p.GetProperty("externalErpCode").GetString() == "ERP-998");
+
+        // 5c. Provjera podesivog limita i X-Total-Count zaglavlja na kartici
+        var limitedResp = await adminClient.GetAsync($"/api/v1/bilans/ledger?tenantId={tenantId}&fiscalPeriodId={periodId}&limit=2");
+        Assert.Equal(HttpStatusCode.OK, limitedResp.StatusCode);
+        Assert.Equal("6", limitedResp.Headers.GetValues("X-Total-Count").First());
+        var limitedItems = await limitedResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, limitedItems.GetArrayLength());
 
         // Fajl u listi je sada označen kao obrađen
         var myFiles = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/chat-files?tenantId={tenantId}");
