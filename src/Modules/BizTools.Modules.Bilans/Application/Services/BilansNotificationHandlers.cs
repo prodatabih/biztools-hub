@@ -171,3 +171,39 @@ public sealed class LedgerImportedNotificationHandler(
         }
     }
 }
+
+/// <summary>
+/// Propagira ažurirani naziv konta iz centralnog Kontnog plana na aktivne bruto bilanse svih OTVORENIH perioda firme
+/// (zaključani periodi ostaju neizmijenjeni radi revizijskog integriteta).
+/// </summary>
+public sealed class CompanyAccountNamePropagationHandler(
+    Application.Abstractions.IBilansDbContext db,
+    ILogger<CompanyAccountNamePropagationHandler> logger) : IDomainEventHandler<CompanyAccountNameUpdatedEvent>
+{
+    public async Task HandleAsync(CompanyAccountNameUpdatedEvent domainEvent, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var openPeriodIds = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.ToListAsync(
+                db.FiscalPeriods
+                    .Where(p => p.TenantId == domainEvent.TenantId && p.Status != FiscalPeriodStatus.Locked)
+                    .Select(p => p.Id),
+                cancellationToken);
+
+            if (openPeriodIds.Count == 0)
+                return;
+
+            await Microsoft.EntityFrameworkCore.RelationalQueryableExtensions.ExecuteUpdateAsync(
+                db.TrialBalanceLines
+                    .Where(l => l.TenantId == domainEvent.TenantId &&
+                                l.AccountCode == domainEvent.AccountCode &&
+                                openPeriodIds.Contains(l.FiscalPeriodId)),
+                s => s.SetProperty(l => l.AccountName, domainEvent.NewName),
+                cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Neuspjela propagacija naziva konta {Code} za firmu {TenantId}.", domainEvent.AccountCode, domainEvent.TenantId);
+        }
+    }
+}

@@ -27,3 +27,17 @@ public interface IEventBus
     Task PublishAsync<TEvent>(TEvent domainEvent, CancellationToken cancellationToken = default)
         where TEvent : IDomainEvent;
 }
+
+/// <summary>
+/// Događaj kada se naziv konta promijeni ili dopuni u Kontnom planu firme; moduli (npr. Bilans) ga koriste za propagaciju na otvorene bruto bilanse.
+/// </summary>
+public sealed record CompanyAccountNameUpdatedEvent(
+    Guid TenantId,
+    string AccountCode,
+    string NewName,
+    DateTimeOffset OccurredAt) : IDomainEvent
+{
+    public Guid EventId { get; } = Guid.NewGuid();
+    Guid? IDomainEvent.TenantId => TenantId;
+    public string SourceModule => "core";
+}

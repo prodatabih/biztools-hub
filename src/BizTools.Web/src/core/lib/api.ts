@@ -723,6 +723,8 @@ export interface ChatUploadedFileInfo {
   expiresAt: string;
   processedAt?: string | null;
   processingSummary?: string | null;
+  expiresAtLocal?: string | null;
+  expiresInMinutes?: number;
 }
 
 export interface ChatUploadTokenStatus {
@@ -733,6 +735,8 @@ export interface ChatUploadTokenStatus {
   tenantName?: string | null;
   uploadedFileName?: string | null;
   expiresAt?: string | null;
+  expiresAtLocal?: string | null;
+  expiresInMinutes?: number;
 }
 
 export interface AiChatSessionDetail {

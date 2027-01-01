@@ -1,12 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AgingSummary,
   ApiError,
   apiFetch,
   CurrentUser,
-  fileToBase64,
   FiscalPeriodItem,
+  ImportJobStatus,
   LedgerEntryItem,
   LedgerImportSummary,
   TopPartner,
@@ -51,6 +51,7 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
   const [agingSide, setAgingSide] = useState<'Receivables' | 'Payables'>('Receivables');
   const [partnerSide, setPartnerSide] = useState<'Customers' | 'Suppliers'>('Customers');
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
 
   const periodsQuery = useQuery({
@@ -102,23 +103,14 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
       apiFetch<TopPartner[]>(`/api/v1/bilans/ledger/top-partners?tenantId=${tenantId}&fiscalPeriodId=${periodId}&side=${partnerSide}`),
   });
 
-  const uploadMutation = useMutation({
-    mutationFn: async ({ file, includesOpeningBalance }: { file: File; includesOpeningBalance: boolean }) => {
-      const fileContentBase64 = await fileToBase64(file);
-      return apiFetch<LedgerImportSummary>('/api/v1/bilans/ledger/upload-base64', {
-        method: 'POST',
-        body: JSON.stringify({
-          tenantId,
-          fiscalPeriodId: periodId,
-          fileName: file.name,
-          fileContentBase64,
-          replaceExisting: true,
-          includesOpeningBalance,
-        }),
-      });
-    },
-    onSuccess: (sum) => {
-      setPendingFile(null);
+  const handleJobCompleted = useCallback(
+    (job: ImportJobStatus) => {
+      setActiveJobId(null);
+      if (job.status === 'Failed') {
+        setNotice({ tone: 'bad', text: job.errorMessage || 'Uvoz kartice nije uspio.' });
+        return;
+      }
+
       qc.invalidateQueries({ queryKey: ['ledger-entries'] });
       qc.invalidateQueries({ queryKey: ['ledger-aging'] });
       qc.invalidateQueries({ queryKey: ['ledger-partners'] });
@@ -131,18 +123,68 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
       qc.invalidateQueries({ queryKey: ['core', 'partners'] });
       qc.invalidateQueries({ queryKey: ['core', 'accounts'] });
 
-      const partnerNote =
-        sum.matchedCorePartnersCount && sum.matchedCorePartnersCount > 0
-          ? `, ${sum.matchedCorePartnersCount} u registru partnera`
-          : '';
-      const tbNote =
-        sum.generatedTrialBalancesCount && sum.generatedTrialBalancesCount > 0
-          ? ` Automatski generisani bruto bilansi za ${sum.generatedTrialBalancesCount} perioda (${(sum.generatedTrialBalancePeriods ?? []).join(', ')}).`
-          : '';
-      setNotice({
-        tone: 'good',
-        text: `✓ Uvezeno ${sum.importedCount} knjiženja (${sum.distinctAccounts} konta${partnerNote}) iz fajla „${sum.fileName}“.${tbNote}`,
+      const sum = (job.summary ?? null) as LedgerImportSummary | null;
+      if (sum && typeof sum.importedCount === 'number') {
+        const partnerNote =
+          sum.matchedCorePartnersCount && sum.matchedCorePartnersCount > 0
+            ? `, ${sum.matchedCorePartnersCount} u registru partnera`
+            : '';
+        const tbNote =
+          sum.generatedTrialBalancesCount && sum.generatedTrialBalancesCount > 0
+            ? ` Automatski generisani bruto bilansi za ${sum.generatedTrialBalancesCount} perioda (${(sum.generatedTrialBalancePeriods ?? []).join(', ')}).`
+            : '';
+        setNotice({
+          tone: 'good',
+          text: `✓ Uvezeno ${sum.importedCount.toLocaleString('bs-BA')} knjiženja (${sum.distinctAccounts} konta${partnerNote}) iz fajla „${sum.fileName}“.${tbNote}`,
+        });
+      } else {
+        setNotice({
+          tone: 'good',
+          text: `✓ Uvoz fajla „${job.fileName}“ je završen (${job.processedRows.toLocaleString('bs-BA')} stavki).`,
+        });
+      }
+    },
+    [qc],
+  );
+
+  const jobQuery = useQuery({
+    queryKey: ['import-job', activeJobId],
+    enabled: Boolean(activeJobId),
+    queryFn: () => apiFetch<ImportJobStatus>(`/api/v1/bilans/import-jobs/${activeJobId}`),
+    refetchInterval: (query) => {
+      const st = query.state.data?.status;
+      return st === 'Completed' || st === 'Failed' ? false : 1200;
+    },
+  });
+
+  useEffect(() => {
+    const job = jobQuery.data;
+    if (job && activeJobId && (job.status === 'Completed' || job.status === 'Failed')) {
+      handleJobCompleted(job);
+    }
+  }, [jobQuery.data, activeJobId, handleJobCompleted]);
+
+  const uploadMutation = useMutation({
+    mutationFn: async ({ file, includesOpeningBalance }: { file: File; includesOpeningBalance: boolean }) => {
+      const fd = new FormData();
+      fd.append('tenantId', tenantId);
+      fd.append('fiscalPeriodId', periodId);
+      fd.append('file', file);
+      fd.append('replaceExisting', 'true');
+      fd.append('includesOpeningBalance', String(includesOpeningBalance));
+      fd.append('waitSeconds', '2');
+      return apiFetch<ImportJobStatus>('/api/v1/bilans/ledger/upload-async', {
+        method: 'POST',
+        body: fd,
       });
+    },
+    onSuccess: (job) => {
+      setPendingFile(null);
+      if (job.status === 'Completed' || job.status === 'Failed') {
+        handleJobCompleted(job);
+      } else {
+        setActiveJobId(job.jobId);
+      }
     },
     onError: (err) => {
       setPendingFile(null);
@@ -160,6 +202,9 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
     setPendingFile(f);
   };
 
+  const isImporting = uploadMutation.isPending || Boolean(activeJobId);
+  const activeJob = jobQuery.data;
+
   return (
     <>
       <div>
@@ -168,6 +213,28 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
 
+      {activeJobId && (
+        <div className="rounded-lg border border-accent bg-accent-wash px-4 py-3 text-sm text-ink">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="font-medium">
+              Obrada fajla „{activeJob?.fileName ?? 'glavna knjiga'}“ — {activeJob?.stage ?? 'U toku…'}
+            </div>
+            <div className="tabular text-xs font-semibold text-ink-soft">
+              {activeJob && activeJob.totalRows > 0
+                ? `${activeJob.processedRows.toLocaleString('bs-BA')} / ${activeJob.totalRows.toLocaleString('bs-BA')} stavki · `
+                : ''}
+              {activeJob?.progressPct ?? 5}%
+            </div>
+          </div>
+          <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-surface">
+            <div
+              className="h-full bg-accent transition-all duration-300"
+              style={{ width: `${Math.max(5, Math.min(100, activeJob?.progressPct ?? 5))}%` }}
+            />
+          </div>
+        </div>
+      )}
+
       <Card>
         <CardHeader
           title="Izbor perioda i uvoz glavne knjige / kartice"
@@ -175,8 +242,8 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
             canWrite && tenantId && periodId ? (
               <>
                 <input ref={fileRef} type="file" accept=".xlsx,.csv,.txt" onChange={handleFile} className="hidden" />
-                <Button variant="primary" disabled={uploadMutation.isPending} onClick={() => fileRef.current?.click()}>
-                  {uploadMutation.isPending ? 'Uvozim…' : 'Uvezi XLSX / CSV'}
+                <Button variant="primary" disabled={isImporting} onClick={() => fileRef.current?.click()}>
+                  {isImporting ? 'Uvoz u toku…' : 'Uvezi XLSX / CSV'}
                 </Button>
               </>
             ) : undefined

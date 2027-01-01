@@ -110,10 +110,27 @@ public interface IPartnerService
     Task RemoveBankAccountAsync(Guid tenantId, Guid partnerId, Guid bankAccountId, CancellationToken ct = default);
 }
 
+public sealed record ResolvePartnerBatchItem(
+    string Key,
+    string? TaxIdJib,
+    string? ExternalErpCode,
+    string? Name,
+    bool CreateIfMissing = false,
+    bool IsCustomer = false,
+    bool IsSupplier = false);
+
 /// <summary>
 /// Uparivanje partnera pri uvozu podataka iz ERP-a (JIB -> ExternalErpCode -> Naziv).
 /// </summary>
 public interface IPartnerResolver
 {
     Task<PartnerSummaryDto?> ResolveAsync(Guid tenantId, ResolvePartnerRequest request, CancellationToken ct = default);
+
+    /// <summary>
+    /// Masovno uparivanje i kreiranje partnera u 2 SQL upita (bez N+1 petlji — za milionske uvoze glavne knjige).
+    /// </summary>
+    Task<IReadOnlyDictionary<string, PartnerSummaryDto>> ResolveBatchAsync(
+        Guid tenantId,
+        IReadOnlyList<ResolvePartnerBatchItem> items,
+        CancellationToken ct = default);
 }

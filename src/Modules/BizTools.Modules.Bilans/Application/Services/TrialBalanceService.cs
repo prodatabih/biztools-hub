@@ -98,11 +98,20 @@ public sealed class TrialBalanceService(
 
         var rows = fileParser.Parse(fileStream, fileName, colMap, delimiter, hasHeader, decSep);
 
-        return await ImportRowsInternalAsync(tenantId, fiscalPeriodId, fileName, templateId, importMode, rows, ct);
+        return await ImportRowsInternalAsync(
+            tenantId, fiscalPeriodId, fileName, templateId, importMode, rows,
+            skipAccountRegistration: false, suppressEvents: false, ct);
     }
 
     public Task<TrialBalanceImportSummaryDto> ImportRowsAsync(
         ImportTrialBalanceRowsRequest request,
+        CancellationToken ct = default) =>
+        ImportRowsAsync(request, skipAccountRegistration: false, suppressEvents: false, ct);
+
+    public Task<TrialBalanceImportSummaryDto> ImportRowsAsync(
+        ImportTrialBalanceRowsRequest request,
+        bool skipAccountRegistration,
+        bool suppressEvents,
         CancellationToken ct = default)
     {
         return ImportRowsInternalAsync(
@@ -112,6 +121,8 @@ public sealed class TrialBalanceService(
             null,
             request.ImportMode,
             request.Rows,
+            skipAccountRegistration,
+            suppressEvents,
             ct);
     }
 
@@ -122,7 +133,9 @@ public sealed class TrialBalanceService(
         Guid? templateId,
         TrialBalanceImportMode importMode,
         IReadOnlyList<ParsedTrialBalanceRow> rows,
-        CancellationToken ct)
+        bool skipAccountRegistration = false,
+        bool suppressEvents = false,
+        CancellationToken ct = default)
     {
         if (!await tenantScope.CanAccessTenantAsync(tenantId, ct))
             throw DomainException.NotFound("TENANT_NOT_FOUND", "Firma nije pronađena.");
@@ -138,13 +151,10 @@ public sealed class TrialBalanceService(
 
         var validation = TrialBalanceValidator.Validate(rows, tenant.Jurisdiction);
 
-        // Deaktiviraj prethodne verzije bruto bilansa za ovaj period
-        var previousActive = await db.TrialBalanceImports
+        // Deaktiviraj prethodne verzije bruto bilansa za ovaj period (1 SQL UPDATE)
+        await db.TrialBalanceImports
             .Where(i => i.TenantId == tenantId && i.FiscalPeriodId == fiscalPeriodId && i.IsActiveVersion)
-            .ToListAsync(ct);
-
-        foreach (var prev in previousActive)
-            prev.IsActiveVersion = false;
+            .ExecuteUpdateAsync(s => s.SetProperty(i => i.IsActiveVersion, false), ct);
 
         var import = new TrialBalanceImport
         {
@@ -188,31 +198,36 @@ public sealed class TrialBalanceService(
         db.TrialBalanceImports.Add(import);
         await db.SaveChangesAsync(ct);
 
-        // Automatska registracija novih analitičkih konta u centralnom šifarniku core.company_accounts
-        var accountItems = rows
-            .Where(r => !string.IsNullOrWhiteSpace(r.AccountCode))
-            .GroupBy(r => r.AccountCode.Trim(), StringComparer.OrdinalIgnoreCase)
-            .Select(g => new RegisterImportedAccountItem(
-                g.Key,
-                string.IsNullOrWhiteSpace(g.First().AccountName) ? $"Konto {g.Key}" : g.First().AccountName.Trim()))
-            .ToList();
-        if (accountItems.Count > 0)
+        if (!skipAccountRegistration)
         {
-            await chartOfAccounts.EnsureAccountsExistAsync(tenantId, accountItems, ct);
+            var accountItems = rows
+                .Where(r => !string.IsNullOrWhiteSpace(r.AccountCode))
+                .GroupBy(r => r.AccountCode.Trim(), StringComparer.OrdinalIgnoreCase)
+                .Select(g => new RegisterImportedAccountItem(
+                    g.Key,
+                    string.IsNullOrWhiteSpace(g.First().AccountName) ? $"Konto {g.Key}" : g.First().AccountName.Trim()))
+                .ToList();
+            if (accountItems.Count > 0)
+            {
+                await chartOfAccounts.EnsureAccountsExistAsync(tenantId, accountItems, ct);
+            }
         }
 
-        await audit.LogAsync("TrialBalanceImport", import.Id.ToString(), "Imported", tenantId,
-            changes: new
-            {
-                period = period.DisplayLabel,
-                import.FileName,
-                lines = rows.Count,
-                import.IsBalanced,
-                import.ValidationStatus
-            }, ct: ct);
+        if (!suppressEvents)
+        {
+            await audit.LogAsync("TrialBalanceImport", import.Id.ToString(), "Imported", tenantId,
+                changes: new
+                {
+                    period = period.DisplayLabel,
+                    import.FileName,
+                    lines = rows.Count,
+                    import.IsBalanced,
+                    import.ValidationStatus
+                }, ct: ct);
 
-        await eventBus.PublishAsync(new TrialBalanceImportedEvent(
-            tenantId, fiscalPeriodId, import.Id, rows.Count, import.IsBalanced, DateTimeOffset.UtcNow), ct);
+            await eventBus.PublishAsync(new TrialBalanceImportedEvent(
+                tenantId, fiscalPeriodId, import.Id, rows.Count, import.IsBalanced, DateTimeOffset.UtcNow), ct);
+        }
 
         return ToSummaryDto(import, period.DisplayLabel, rows.Count, validation.Issues);
     }

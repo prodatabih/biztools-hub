@@ -79,6 +79,7 @@ public sealed record TopPartnerDto(
 /// </summary>
 public sealed class LedgerService(
     IBilansDbContext db,
+    ILedgerBulkStore bulkStore,
     IBilansTenantScope tenantScope,
     ILedgerFileParser fileParser,
     TrialBalanceService trialBalanceService,
@@ -87,25 +88,53 @@ public sealed class LedgerService(
     IEventBus eventBus,
     IBilansAudit audit)
 {
-    public async Task<LedgerImportSummaryDto> ImportFromFileAsync(
+    public Task<LedgerImportSummaryDto> ImportFromFileAsync(
         Guid tenantId,
         Guid fiscalPeriodId,
         Stream fileStream,
         string fileName,
         bool replaceExisting = true,
         bool includesOpeningBalance = false,
+        CancellationToken ct = default) =>
+        ImportFromFileAsync(tenantId, fiscalPeriodId, fileStream, fileName, replaceExisting, includesOpeningBalance, null, ct);
+
+    public async Task<LedgerImportSummaryDto> ImportFromFileAsync(
+        Guid tenantId,
+        Guid fiscalPeriodId,
+        Stream fileStream,
+        string fileName,
+        bool replaceExisting,
+        bool includesOpeningBalance,
+        Func<string, int, int, int, Task>? onProgress,
         CancellationToken ct = default)
     {
+        if (onProgress is not null)
+            await onProgress("Čitanje i parsiranje fajla…", 5, 0, 0);
+
         var rows = fileParser.Parse(fileStream, fileName);
-        return await ImportRowsAsync(new ImportLedgerRowsRequest(tenantId, fiscalPeriodId, fileName, replaceExisting, rows, includesOpeningBalance), ct);
+
+        if (onProgress is not null)
+            await onProgress($"Parsirano {rows.Count:N0} stavki. Priprema upisa…", 20, 0, rows.Count);
+
+        return await ImportRowsAsync(
+            new ImportLedgerRowsRequest(tenantId, fiscalPeriodId, fileName, replaceExisting, rows, includesOpeningBalance),
+            onProgress,
+            ct);
     }
 
-    public async Task<LedgerImportSummaryDto> ImportRowsAsync(ImportLedgerRowsRequest request, CancellationToken ct = default)
+    public Task<LedgerImportSummaryDto> ImportRowsAsync(ImportLedgerRowsRequest request, CancellationToken ct = default) =>
+        ImportRowsAsync(request, null, ct);
+
+    public async Task<LedgerImportSummaryDto> ImportRowsAsync(
+        ImportLedgerRowsRequest request,
+        Func<string, int, int, int, Task>? onProgress,
+        CancellationToken ct = default)
     {
         if (!await tenantScope.CanAccessTenantAsync(request.TenantId, ct))
             throw DomainException.NotFound("TENANT_NOT_FOUND", "Firma nije pronađena.");
 
-        var period = await db.FiscalPeriods.FirstOrDefaultAsync(p => p.Id == request.FiscalPeriodId && p.TenantId == request.TenantId, ct)
+        var period = await db.FiscalPeriods.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == request.FiscalPeriodId && p.TenantId == request.TenantId, ct)
             ?? throw DomainException.NotFound("PERIOD_NOT_FOUND", "Fiskalni period nije pronađen.");
 
         if (period.Status == FiscalPeriodStatus.Locked)
@@ -115,18 +144,14 @@ public sealed class LedgerService(
         if (request.Rows.Count == 0)
             throw DomainException.Validation("LEDGER_EMPTY", "Fajl kartice konta ne sadrži nijedno knjiženje.");
 
-        if (request.ReplaceExisting)
-        {
-            var accountCodes = request.Rows.Select(r => r.AccountCode.Trim()).Distinct().ToList();
-            var existing = await db.LedgerEntries
-                .Where(e => e.TenantId == request.TenantId && e.FiscalPeriodId == request.FiscalPeriodId && accountCodes.Contains(e.AccountCode))
-                .ToListAsync(ct);
-            if (existing.Count > 0)
-                db.LedgerEntries.RemoveRange(existing);
-        }
+        var totalRows = request.Rows.Count;
 
-        // Automatsko uparivanje i dodavanje partnera u centralni šifarnik core.partners (JIB -> ExternalErpCode -> Naziv)
-        var partnerCache = new Dictionary<string, Guid?>(StringComparer.OrdinalIgnoreCase);
+        // 1. Batch uparivanje i kreiranje partnera u 2 SQL upita (nula N+1!)
+        if (onProgress is not null)
+            await onProgress("Uparivanje i registracija partnera…", 25, 0, totalRows);
+
+        var batchItems = new List<ResolvePartnerBatchItem>();
+        var seenPartnerKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var r in request.Rows)
         {
             var pid = string.IsNullOrWhiteSpace(r.PartnerId) ? null : r.PartnerId.Trim();
@@ -135,81 +160,112 @@ public sealed class LedgerService(
                 continue;
 
             var cacheKey = $"{pid ?? ""}|{pname ?? ""}";
-            if (partnerCache.ContainsKey(cacheKey))
+            if (!seenPartnerKeys.Add(cacheKey))
                 continue;
 
             var looksLikeJib = pid is not null && pid.Length is >= 12 and <= 13 && pid.All(char.IsDigit);
             var acc = r.AccountCode.Trim();
-            var resolved = await partnerResolver.ResolveAsync(
-                request.TenantId,
-                new ResolvePartnerRequest(
-                    TaxIdJib: looksLikeJib ? pid : null,
-                    ExternalErpCode: looksLikeJib ? null : pid,
-                    Name: pname,
-                    CreateIfMissing: true,
-                    IsCustomer: acc.StartsWith("2", StringComparison.Ordinal),
-                    IsSupplier: acc.StartsWith("4", StringComparison.Ordinal)),
-                ct);
-
-            partnerCache[cacheKey] = resolved?.Id;
+            batchItems.Add(new ResolvePartnerBatchItem(
+                Key: cacheKey,
+                TaxIdJib: looksLikeJib ? pid : null,
+                ExternalErpCode: looksLikeJib ? null : pid,
+                Name: pname,
+                CreateIfMissing: true,
+                IsCustomer: acc.StartsWith("2", StringComparison.Ordinal),
+                IsSupplier: acc.StartsWith("4", StringComparison.Ordinal)));
         }
 
-        // Prepoznati nazivi konta iz dokumenta (ako kolona Naziv konta ili "2110 - Naziv" postoji u fajlu)
+        var resolvedPartners = batchItems.Count > 0
+            ? await partnerResolver.ResolveBatchAsync(request.TenantId, batchItems, ct)
+            : new Dictionary<string, BizTools.Core.Contracts.Partners.PartnerSummaryDto>(StringComparer.OrdinalIgnoreCase);
+
+        // 2. Priprema entiteta, naziva konta i determinističkog kumulativnog RunningBalance u jednom O(N) prolazu
         var importedAccountNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var distinctAccountSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var distinctPartnerNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var matchedCorePartnerIds = new HashSet<Guid>();
+        var anyNonZeroRunningBalance = false;
+        decimal totalDebit = 0m, totalCredit = 0m;
+
+        var now = DateTimeOffset.UtcNow;
+        var entities = new List<LedgerEntry>(totalRows);
+
         foreach (var r in request.Rows)
         {
             var code = r.AccountCode.Trim();
-            if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(r.AccountName))
-                continue;
-            var candidate = r.AccountName.Trim();
-            if (!importedAccountNames.ContainsKey(code) &&
-                !candidate.Equals(code, StringComparison.OrdinalIgnoreCase) &&
-                !candidate.Equals($"Konto {code}", StringComparison.OrdinalIgnoreCase))
-            {
-                importedAccountNames[code] = candidate;
-            }
-        }
+            if (code.Length > 32) code = code[..32];
+            distinctAccountSet.Add(code);
 
-        var now = DateTimeOffset.UtcNow;
-        var entities = request.Rows.Select(r =>
-        {
+            if (!string.IsNullOrWhiteSpace(r.AccountName))
+            {
+                var candidate = r.AccountName.Trim();
+                if (!importedAccountNames.ContainsKey(code) &&
+                    !candidate.Equals(code, StringComparison.OrdinalIgnoreCase) &&
+                    !candidate.Equals($"Konto {code}", StringComparison.OrdinalIgnoreCase))
+                {
+                    importedAccountNames[code] = candidate;
+                }
+            }
+
             var pid = string.IsNullOrWhiteSpace(r.PartnerId) ? null : r.PartnerId.Trim();
             var pname = string.IsNullOrWhiteSpace(r.PartnerName) ? null : r.PartnerName.Trim();
-            Guid? corePartnerId = null;
-            if (pid is not null || pname is not null)
-                partnerCache.TryGetValue($"{pid ?? ""}|{pname ?? ""}", out corePartnerId);
+            if (pname is not null) distinctPartnerNames.Add(pname);
 
-            return new LedgerEntry
+            Guid? corePartnerId = null;
+            if ((pid is not null || pname is not null) &&
+                resolvedPartners.TryGetValue($"{pid ?? ""}|{pname ?? ""}", out var rp))
+            {
+                corePartnerId = rp.Id;
+                matchedCorePartnerIds.Add(rp.Id);
+            }
+
+            var debit = Math.Round(r.Debit, 2);
+            var credit = Math.Round(r.Credit, 2);
+            var runningBal = Math.Round(r.RunningBalance, 2);
+            if (runningBal != 0m) anyNonZeroRunningBalance = true;
+
+            totalDebit += debit;
+            totalCredit += credit;
+
+            var docNum = r.DocumentNumber?.Trim() ?? string.Empty;
+            if (docNum.Length > 80) docNum = docNum[..80];
+            var desc = r.Description?.Trim() ?? string.Empty;
+            if (desc.Length > 500) desc = desc[..500];
+
+            entities.Add(new LedgerEntry
             {
                 TenantId = request.TenantId,
                 FiscalPeriodId = request.FiscalPeriodId,
-                AccountCode = r.AccountCode.Trim(),
+                AccountCode = code,
                 PostingDate = r.PostingDate,
                 DocumentDate = r.DocumentDate,
                 DueDate = r.DueDate,
-                DocumentNumber = r.DocumentNumber?.Trim() ?? string.Empty,
-                PartnerId = pid,
+                DocumentNumber = docNum,
+                PartnerId = pid is not null && pid.Length > 64 ? pid[..64] : pid,
                 CorePartnerId = corePartnerId,
-                PartnerName = pname,
-                Description = r.Description?.Trim() ?? string.Empty,
-                Debit = Math.Round(r.Debit, 2),
-                Credit = Math.Round(r.Credit, 2),
-                RunningBalance = Math.Round(r.RunningBalance, 2),
-                CostCenter = string.IsNullOrWhiteSpace(r.CostCenter) ? null : r.CostCenter.Trim(),
-                ProfitCenter = string.IsNullOrWhiteSpace(r.ProfitCenter) ? null : r.ProfitCenter.Trim(),
-                ProjectCode = string.IsNullOrWhiteSpace(r.ProjectCode) ? null : r.ProjectCode.Trim(),
+                PartnerName = pname is not null && pname.Length > 200 ? pname[..200] : pname,
+                Description = desc,
+                Debit = debit,
+                Credit = credit,
+                RunningBalance = runningBal,
+                CostCenter = string.IsNullOrWhiteSpace(r.CostCenter) ? null : TruncateMax(r.CostCenter, 64),
+                ProfitCenter = string.IsNullOrWhiteSpace(r.ProfitCenter) ? null : TruncateMax(r.ProfitCenter, 64),
+                ProjectCode = string.IsNullOrWhiteSpace(r.ProjectCode) ? null : TruncateMax(r.ProjectCode, 64),
                 ImportedAt = now
-            };
-        }).ToList();
+            });
+        }
 
-        db.LedgerEntries.AddRange(entities);
-        await db.SaveChangesAsync(ct);
+        // Ako fajl nije imao kolonu Saldo, deterministički izračunaj kumulativni RunningBalance po kontu hronološki (početno stanje prvo)
+        if (!anyNonZeroRunningBalance)
+        {
+            ComputeCumulativeRunningBalances(entities);
+        }
 
-        // Automatska registracija konta (sa prepoznatim nazivima iz dokumenta) u core.company_accounts
-        var distinctAccounts = entities
-            .Select(e => e.AccountCode)
-            .Where(c => !string.IsNullOrWhiteSpace(c))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+        // 3. Registracija konta sa prepoznatim nazivima u Kontnom planu firme (1 batch)
+        if (onProgress is not null)
+            await onProgress("Ažuriranje Kontnog plana…", 35, 0, totalRows);
+
+        var distinctAccounts = distinctAccountSet
             .Select(c => new RegisterImportedAccountItem(
                 c,
                 importedAccountNames.TryGetValue(c, out var accName) ? accName : $"Konto {c}"))
@@ -219,18 +275,43 @@ public sealed class LedgerService(
             await chartOfAccounts.EnsureAccountsExistAsync(request.TenantId, distinctAccounts, ct);
         }
 
-        var generatedPeriods = new List<string>();
-        if (request.IncludesOpeningBalance)
-        {
-            generatedPeriods = await GenerateTrialBalancesFromLedgerEntriesAsync(
-                request.TenantId, request.FileName, entities, importedAccountNames, ct);
-        }
+        // 4. Atomska transakcija: ExecuteDelete starih stavki + PostgreSQL UNNEST bulk insert + 1-pass generisanje Bruto bilansa
+        if (onProgress is not null)
+            await onProgress($"Masovni upis {totalRows:N0} stavki u bazu…", 40, 0, totalRows);
 
-        var matchedCorePartners = entities
-            .Where(e => e.CorePartnerId.HasValue)
-            .Select(e => e.CorePartnerId!.Value)
-            .Distinct()
-            .Count();
+        var accountCodesList = distinctAccountSet.ToList();
+
+        var generatedPeriods = await bulkStore.ExecuteInTransactionAsync(async innerCt =>
+        {
+            await bulkStore.ReplaceAndBulkInsertAsync(
+                request.TenantId,
+                request.FiscalPeriodId,
+                request.ReplaceExisting,
+                accountCodesList,
+                entities,
+                onBatchInserted: inserted =>
+                {
+                    if (onProgress is null) return;
+                    var pct = 40 + (int)Math.Round(35.0 * inserted / Math.Max(1, totalRows));
+                    onProgress($"Upisano {inserted:N0} / {totalRows:N0} stavki…", Math.Min(75, pct), inserted, totalRows)
+                        .GetAwaiter().GetResult();
+                },
+                ct: innerCt);
+
+            if (!request.IncludesOpeningBalance)
+                return new List<string>();
+
+            if (onProgress is not null)
+                await onProgress("Generisanje mjesečnih i godišnjeg bruto bilansa…", 80, totalRows, totalRows);
+
+            return await GenerateTrialBalancesFromLedgerEntriesAsync(
+                request.TenantId, request.FileName, entities, importedAccountNames, innerCt);
+        }, ct);
+
+        if (onProgress is not null)
+            await onProgress("Završna obrada i revizijski zapis…", 95, totalRows, totalRows);
+
+        var matchedCorePartners = matchedCorePartnerIds.Count;
 
         await audit.LogAsync("LedgerEntries", request.FiscalPeriodId.ToString(), "Imported", request.TenantId,
             changes: new
@@ -251,18 +332,79 @@ public sealed class LedgerService(
             request.FiscalPeriodId,
             request.FileName,
             entities.Count,
-            Math.Round(entities.Sum(e => e.Debit), 2),
-            Math.Round(entities.Sum(e => e.Credit), 2),
-            entities.Select(e => e.AccountCode).Distinct().Count(),
-            entities.Where(e => !string.IsNullOrWhiteSpace(e.PartnerName)).Select(e => e.PartnerName!).Distinct().Count(),
+            Math.Round(totalDebit, 2),
+            Math.Round(totalCredit, 2),
+            distinctAccountSet.Count,
+            distinctPartnerNames.Count,
             generatedPeriods.Count,
             generatedPeriods,
             matchedCorePartners);
     }
 
+    private static void ComputeCumulativeRunningBalances(List<LedgerEntry> entries)
+    {
+        // Indeksirano sortiranje po kontu, datumu i početnom stanju bez alokacije novih LedgerEntry kopija
+        var indices = new int[entries.Count];
+        for (var i = 0; i < indices.Length; i++) indices[i] = i;
+
+        Array.Sort(indices, (a, b) =>
+        {
+            var ea = entries[a];
+            var eb = entries[b];
+            var cmp = StringComparer.OrdinalIgnoreCase.Compare(ea.AccountCode, eb.AccountCode);
+            if (cmp != 0) return cmp;
+            cmp = ea.PostingDate.CompareTo(eb.PostingDate);
+            if (cmp != 0) return cmp;
+            var oa = IsOpeningEntry(ea) ? 0 : 1;
+            var ob = IsOpeningEntry(eb) ? 0 : 1;
+            if (oa != ob) return oa.CompareTo(ob);
+            return a.CompareTo(b);
+        });
+
+        string? currentAcc = null;
+        decimal running = 0m;
+        for (var i = 0; i < indices.Length; i++)
+        {
+            var e = entries[indices[i]];
+            if (!string.Equals(currentAcc, e.AccountCode, StringComparison.OrdinalIgnoreCase))
+            {
+                currentAcc = e.AccountCode;
+                running = 0m;
+            }
+            running = Math.Round(running + e.Debit - e.Credit, 2);
+            e.RunningBalance = running;
+        }
+    }
+
+    private static string TruncateMax(string s, int maxLen)
+    {
+        var t = s.Trim();
+        return t.Length > maxLen ? t[..maxLen] : t;
+    }
+
+    private static bool IsOpeningEntry(LedgerEntry e)
+    {
+        if (e.PostingDate.Month != 1 || e.PostingDate.Day != 1) return false;
+        var doc = (e.DocumentNumber ?? string.Empty).Trim();
+        var desc = (e.Description ?? string.Empty).Trim();
+        return doc == "0" ||
+               doc.StartsWith("PS", StringComparison.OrdinalIgnoreCase) ||
+               doc.StartsWith("OTV", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("početn", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("pocetn", StringComparison.OrdinalIgnoreCase) ||
+               desc.Contains("otvaranj", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class AccountBucket
+    {
+        public decimal OpenD;
+        public decimal OpenC;
+        public decimal PerD;
+        public decimal PerC;
+    }
+
     /// <summary>
-    /// Kada glavna knjiga sadrži početno stanje, automatski otvara nedostajuće mjesečne (1..N) i godišnji (0) period
-    /// i deterministički generiše kumulativne bruto bilanse tako da svi zakonski i BI izvještaji rade bez dodatnog uvoza bilansa.
+    /// Jednoprolazni O(N) generator kumulativnih mjesečnih (1..12) i godišnjeg (0) bruto bilansa za milionske glavne knjige.
     /// </summary>
     private async Task<List<string>> GenerateTrialBalancesFromLedgerEntriesAsync(
         Guid tenantId,
@@ -273,7 +415,7 @@ public sealed class LedgerService(
     {
         var generated = new List<string>();
 
-        // Učitaj poznate nazive konta: prvo iz Kontnog plana firme, zatim iz postojećih bruto bilansa, a prioritet imaju nazivi iz novog fajla
+        // Učitaj poznate nazive konta: prvo Kontni plan firme, zatim postojeći bruto bilansi, a prioritet imaju nazivi iz novog fajla
         var knownNames = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
         var companyAccounts = await chartOfAccounts.ListAsync(tenantId, null, ct);
@@ -297,13 +439,45 @@ public sealed class LedgerService(
         foreach (var kv in importedAccountNames)
             knownNames[kv.Key] = kv.Value;
 
-        foreach (var yearGroup in entries.GroupBy(e => e.PostingDate.Year).OrderBy(g => g.Key))
+        // 1 prolaz O(N): grupiši po (Godina -> Mjesec -> Konto)
+        var byYearMonth = new SortedDictionary<int, Dictionary<int, Dictionary<string, AccountBucket>>>();
+        for (var i = 0; i < entries.Count; i++)
         {
-            var year = yearGroup.Key;
-            var yearEntries = yearGroup.ToList();
-            var monthsPresent = yearEntries.Select(e => e.PostingDate.Month).Distinct().OrderBy(m => m).ToList();
+            var e = entries[i];
+            var year = e.PostingDate.Year;
+            var month = e.PostingDate.Month;
 
-            // Ciljni periodi: svi prisutni mjeseci + godišnji (0)
+            if (!byYearMonth.TryGetValue(year, out var monthsMap))
+            {
+                monthsMap = new Dictionary<int, Dictionary<string, AccountBucket>>();
+                byYearMonth[year] = monthsMap;
+            }
+            if (!monthsMap.TryGetValue(month, out var accMap))
+            {
+                accMap = new Dictionary<string, AccountBucket>(StringComparer.OrdinalIgnoreCase);
+                monthsMap[month] = accMap;
+            }
+            if (!accMap.TryGetValue(e.AccountCode, out var bucket))
+            {
+                bucket = new AccountBucket();
+                accMap[e.AccountCode] = bucket;
+            }
+
+            if (IsOpeningEntry(e))
+            {
+                bucket.OpenD += e.Debit;
+                bucket.OpenC += e.Credit;
+            }
+            else
+            {
+                bucket.PerD += e.Debit;
+                bucket.PerC += e.Credit;
+            }
+        }
+
+        foreach (var (year, monthsMap) in byYearMonth)
+        {
+            var monthsPresent = monthsMap.Keys.OrderBy(m => m).ToList();
             var targetMonths = monthsPresent.Append(0).Distinct().ToList();
 
             var existingPeriods = await db.FiscalPeriods
@@ -332,20 +506,29 @@ public sealed class LedgerService(
             if (createdAnyPeriod)
                 await db.SaveChangesAsync(ct);
 
-            foreach (var m in targetMonths)
+            // Kumulativno sabiranje kroz mjesece u O(Konta * 12) bez ponovnog čitanja entries liste!
+            var cumulative = new Dictionary<string, AccountBucket>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var m in monthsPresent)
             {
+                foreach (var (code, delta) in monthsMap[m])
+                {
+                    if (!cumulative.TryGetValue(code, out var acc))
+                    {
+                        acc = new AccountBucket();
+                        cumulative[code] = acc;
+                    }
+                    acc.OpenD += delta.OpenD;
+                    acc.OpenC += delta.OpenC;
+                    acc.PerD += delta.PerD;
+                    acc.PerC += delta.PerC;
+                }
+
                 var targetPeriod = periodEntities[m];
                 if (targetPeriod.Status == FiscalPeriodStatus.Locked)
                     continue;
 
-                var cutoffDate = m == 0
-                    ? new DateOnly(year, 12, 31)
-                    : new DateOnly(year, m, DateTime.DaysInMonth(year, m));
-
-                var slice = yearEntries.Where(e => e.PostingDate <= cutoffDate).ToList();
-                if (slice.Count == 0) continue;
-
-                var tbRows = BuildTrialBalanceRowsFromLedger(slice, knownNames);
+                var tbRows = BuildTrialBalanceRowsFromBuckets(cumulative, knownNames);
                 if (tbRows.Count == 0) continue;
 
                 await trialBalanceService.ImportRowsAsync(
@@ -355,64 +538,60 @@ public sealed class LedgerService(
                         $"GL_auto_{sourceFileName}",
                         TrialBalanceImportMode.Cumulative,
                         tbRows),
-                    ct);
+                    skipAccountRegistration: true,
+                    suppressEvents: true,
+                    ct: ct);
 
                 generated.Add(targetPeriod.DisplayLabel);
+            }
+
+            // Godišnji period (Month == 0) koristi konačno kumulativno stanje godine i objavljuje 1 događaj
+            var annualPeriod = periodEntities[0];
+            if (annualPeriod.Status != FiscalPeriodStatus.Locked && cumulative.Count > 0)
+            {
+                var annualRows = BuildTrialBalanceRowsFromBuckets(cumulative, knownNames);
+                if (annualRows.Count > 0)
+                {
+                    await trialBalanceService.ImportRowsAsync(
+                        new ImportTrialBalanceRowsRequest(
+                            tenantId,
+                            annualPeriod.Id,
+                            $"GL_auto_{sourceFileName}",
+                            TrialBalanceImportMode.Cumulative,
+                            annualRows),
+                        skipAccountRegistration: true,
+                        suppressEvents: false,
+                        ct: ct);
+
+                    generated.Add(annualPeriod.DisplayLabel);
+                }
             }
         }
 
         return generated;
     }
 
-    private static List<ParsedTrialBalanceRow> BuildTrialBalanceRowsFromLedger(
-        IReadOnlyList<LedgerEntry> entries,
+    private static List<ParsedTrialBalanceRow> BuildTrialBalanceRowsFromBuckets(
+        Dictionary<string, AccountBucket> buckets,
         IReadOnlyDictionary<string, string> knownNames)
     {
-        static bool IsOpeningEntry(LedgerEntry e)
+        var rows = new List<ParsedTrialBalanceRow>(buckets.Count);
+        foreach (var (code, b) in buckets.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase))
         {
-            if (e.PostingDate.Month != 1 || e.PostingDate.Day != 1) return false;
-            var doc = (e.DocumentNumber ?? string.Empty).Trim();
-            var desc = (e.Description ?? string.Empty).Trim();
-            return doc == "0" ||
-                   doc.StartsWith("PS", StringComparison.OrdinalIgnoreCase) ||
-                   doc.StartsWith("OTV", StringComparison.OrdinalIgnoreCase) ||
-                   desc.Contains("početn", StringComparison.OrdinalIgnoreCase) ||
-                   desc.Contains("pocetn", StringComparison.OrdinalIgnoreCase) ||
-                   desc.Contains("otvaranj", StringComparison.OrdinalIgnoreCase);
-        }
-
-        var rows = new List<ParsedTrialBalanceRow>();
-        foreach (var grp in entries.GroupBy(e => e.AccountCode.Trim(), StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase))
-        {
-            decimal openD = 0m, openC = 0m, perD = 0m, perC = 0m;
-            foreach (var e in grp)
-            {
-                if (IsOpeningEntry(e))
-                {
-                    openD += e.Debit;
-                    openC += e.Credit;
-                }
-                else
-                {
-                    perD += e.Debit;
-                    perC += e.Credit;
-                }
-            }
-
-            openD = Math.Round(openD, 2);
-            openC = Math.Round(openC, 2);
-            perD = Math.Round(perD, 2);
-            perC = Math.Round(perC, 2);
+            var openD = Math.Round(b.OpenD, 2);
+            var openC = Math.Round(b.OpenC, 2);
+            var perD = Math.Round(b.PerD, 2);
+            var perC = Math.Round(b.PerC, 2);
 
             var net = Math.Round((openD + perD) - (openC + perC), 2);
             var closeD = net > 0m ? net : 0m;
             var closeC = net < 0m ? -net : 0m;
 
-            var name = knownNames.TryGetValue(grp.Key, out var kn) && !string.IsNullOrWhiteSpace(kn)
+            var name = knownNames.TryGetValue(code, out var kn) && !string.IsNullOrWhiteSpace(kn)
                 ? kn
-                : $"Konto {grp.Key}";
+                : $"Konto {code}";
 
-            rows.Add(new ParsedTrialBalanceRow(grp.Key, name, openD, openC, perD, perC, closeD, closeC));
+            rows.Add(new ParsedTrialBalanceRow(code, name, openD, openC, perD, perC, closeD, closeC));
         }
 
         return rows;

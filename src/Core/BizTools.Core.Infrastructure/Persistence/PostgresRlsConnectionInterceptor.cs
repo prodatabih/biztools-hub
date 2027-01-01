@@ -2,6 +2,7 @@ using System.Data.Common;
 using BizTools.Core.Application.Abstractions;
 using BizTools.Core.Contracts.Platform;
 using BizTools.Core.Domain.Security;
+using BizTools.Core.Infrastructure.Security;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 
@@ -40,7 +41,8 @@ public sealed class RlsBypassAccessor : IRlsBypassAccessor
 /// </summary>
 public sealed class PostgresRlsConnectionInterceptor(
     IHttpContextAccessor httpContextAccessor,
-    IRlsBypassAccessor rlsBypass) : DbConnectionInterceptor, IRlsContextProvider
+    IRlsBypassAccessor rlsBypass,
+    BackgroundExecutionContext backgroundContext) : DbConnectionInterceptor, IRlsContextProvider
 {
     public override async Task ConnectionOpenedAsync(
         DbConnection connection,
@@ -66,15 +68,29 @@ public sealed class PostgresRlsConnectionInterceptor(
     {
         var httpContext = httpContextAccessor.HttpContext;
         var user = httpContext?.User;
+        var bg = httpContext is null ? backgroundContext.Current : null;
 
-        var hasAll = rlsBypass.IsBypassActive ||
+        bool hasAll;
+        string allowedIds;
+
+        if (bg is not null)
+        {
+            hasAll = rlsBypass.IsBypassActive ||
+                     bg.Permissions.Contains(CorePermissions.TenantsAllRead) ||
+                     bg.Permissions.Contains(CorePermissions.TenantsAllWrite);
+            allowedIds = string.Join(',', bg.AllowedTenantIds);
+        }
+        else
+        {
+            hasAll = rlsBypass.IsBypassActive ||
                      (user?.Identity?.IsAuthenticated == true &&
                       user.FindAll(CorePermissions.ClaimType)
                           .Any(c => c.Value is CorePermissions.TenantsAllRead or CorePermissions.TenantsAllWrite));
 
-        var allowedIds = user?.Identity?.IsAuthenticated == true
-            ? string.Join(',', user.FindAll(CorePermissions.AllowedTenantClaimType).Select(c => c.Value))
-            : string.Empty;
+            allowedIds = user?.Identity?.IsAuthenticated == true
+                ? string.Join(',', user.FindAll(CorePermissions.AllowedTenantClaimType).Select(c => c.Value))
+                : string.Empty;
+        }
 
         var currentTenantId = string.Empty;
         if (httpContext?.Request.RouteValues.TryGetValue("tenantId", out var rawTenantId) == true &&

@@ -40,7 +40,8 @@ public sealed class BilansModule : IBizToolsModule
         typeof(McpAnalyticsTools),
         typeof(McpManagementTools),
         typeof(McpBudgetTools),
-        typeof(McpControllingTools)
+        typeof(McpControllingTools),
+        typeof(McpImportJobTools)
     ];
 
     public IReadOnlyCollection<Type> McpPromptTypes => [typeof(BilansMcpPrompts)];
@@ -62,6 +63,7 @@ public sealed class BilansModule : IBizToolsModule
         });
 
         services.AddScoped<IBilansDbContext>(sp => sp.GetRequiredService<BilansDbContext>());
+        services.AddScoped<ILedgerBulkStore, NpgsqlLedgerBulkStore>();
 
         // Platformski adapteri
         services.AddScoped<IBilansTenantScope, BilansTenantScopeAdapter>();
@@ -91,16 +93,22 @@ public sealed class BilansModule : IBizToolsModule
         services.AddScoped<ControllingService>();
         services.AddScoped<BudgetAndForecastService>();
 
+        // Pozadinski poslovi uvoza (async queue + worker nezavisan od HTTP/MCP timeout-a)
+        services.AddSingleton<BilansImportJobQueue>();
+        services.AddScoped<BilansImportJobService>();
+        services.AddHostedService<BilansImportJobWorker>();
+
         // Platformski provajderi (Dashboard, globalna pretraga i otvorene stavke za druge module)
         services.AddScoped<IDashboardWidgetProvider, BilansDashboardWidgetProvider>();
         services.AddScoped<ISearchProvider, BilansSearchProvider>();
         services.AddScoped<IOpenItemsProvider, BilansOpenItemsProvider>();
 
-        // Event Bus handleri za in-app i e-mail obavještenja i podsjetnike
+        // Event Bus handleri za in-app i e-mail obavještenja, podsjetnike i sinhronizaciju naziva konta
         services.AddScoped<IDomainEventHandler<TrialBalanceImportedEvent>, TrialBalanceImportedNotificationHandler>();
         services.AddScoped<IDomainEventHandler<AnomalyDetectedEvent>, AnomalyDetectedNotificationHandler>();
         services.AddScoped<IDomainEventHandler<FiscalPeriodLockedEvent>, FiscalPeriodLockedNotificationHandler>();
         services.AddScoped<IDomainEventHandler<LedgerImportedEvent>, LedgerImportedNotificationHandler>();
+        services.AddScoped<IDomainEventHandler<CompanyAccountNameUpdatedEvent>, CompanyAccountNamePropagationHandler>();
     }
 
     public async Task MigrateAndSeedAsync(IServiceProvider serviceProvider, CancellationToken cancellationToken = default)
@@ -129,7 +137,25 @@ public sealed class BilansModule : IBizToolsModule
         await using var migDb = new BilansDbContext(options);
         await migDb.Database.MigrateAsync(cancellationToken);
         await EnsureRlsAndGrantsAsync(migDb, cancellationToken);
+        await RecoverInterruptedImportJobsAsync(migDb, cancellationToken);
         await AopSchemaSeeder.SeedAsync(migDb, cancellationToken);
+    }
+
+    private static async Task RecoverInterruptedImportJobsAsync(BilansDbContext db, CancellationToken ct)
+    {
+        if (!db.Database.IsNpgsql())
+            return;
+
+        const string sql = """
+            UPDATE bilans.import_jobs
+            SET "Status" = 'Failed',
+                "Stage" = 'Prekinuto restartom servera',
+                "ErrorMessage" = 'Obrada uvoza je prekinuta zbog restarta servera. Pokrenite uvoz ponovo za isti fajl.',
+                "CompletedAt" = now()
+            WHERE "Status" IN ('Queued', 'Running');
+            """;
+
+        await db.Database.ExecuteSqlRawAsync(sql, ct);
     }
 
     private static async Task EnsureRlsAndGrantsAsync(BilansDbContext db, CancellationToken ct)
@@ -150,6 +176,7 @@ public sealed class BilansModule : IBizToolsModule
                     'report_snapshots',
                     'accounting_policies',
                     'ledger_entries',
+                    'import_jobs',
                     'financial_notes',
                     'saved_analyses',
                     'management_pnl_rules',

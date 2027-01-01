@@ -16,7 +16,9 @@ public sealed record ChatUploadTokenStatusDto(
     string? PurposeHint,
     string? TenantName,
     string? UploadedFileName,
-    DateTimeOffset? ExpiresAt);
+    DateTimeOffset? ExpiresAt,
+    string? ExpiresAtLocal = null,
+    int? ExpiresInMinutes = null);
 
 /// <summary>
 /// Centralni privremeni sandučić za fajlove (Excel, CSV, XML, PDF) učitane iz ugrađenog AI asistenta
@@ -29,9 +31,10 @@ public sealed class ChatFileInboxService(
     ITenantScopeGuard tenantScopeGuard,
     IAuditWriter audit) : IPlatformFileInbox
 {
-    public const long MaxFileSizeBytes = 35L * 1024 * 1024;
+    public const long MaxFileSizeBytes = 100L * 1024 * 1024;
     private static readonly TimeSpan FileRetention = TimeSpan.FromHours(24);
-    private static readonly TimeSpan TokenLifetime = TimeSpan.FromMinutes(30);
+    private static readonly TimeSpan TokenLifetime = TimeSpan.FromMinutes(60);
+    private static readonly TimeZoneInfo SarajevoTz = ResolveSarajevoTimeZone();
 
     private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -107,10 +110,11 @@ public sealed class ChatFileInboxService(
             if (chatSessionId.HasValue)
                 query = query.Where(f => f.ChatSessionId == chatSessionId.Value);
 
-            return await query
+            var rows = await query
                 .OrderByDescending(f => f.UploadedAt)
                 .Take(50)
-                .Select(f => new ChatUploadedFileInfo(
+                .Select(f => new
+                {
                     f.Id,
                     f.TenantId,
                     f.ChatSessionId,
@@ -120,8 +124,23 @@ public sealed class ChatFileInboxService(
                     f.UploadedAt,
                     f.ExpiresAt,
                     f.ProcessedAt,
-                    f.ProcessingSummary))
+                    f.ProcessingSummary
+                })
                 .ToListAsync(ct);
+
+            return rows.Select(f => new ChatUploadedFileInfo(
+                f.Id,
+                f.TenantId,
+                f.ChatSessionId,
+                f.FileName,
+                f.ContentType,
+                f.SizeBytes,
+                f.UploadedAt,
+                f.ExpiresAt,
+                f.ProcessedAt,
+                f.ProcessingSummary,
+                FormatSarajevoLocal(f.ExpiresAt),
+                Math.Max(0, (int)Math.Ceiling((f.ExpiresAt - now).TotalMinutes)))).ToList();
         }
     }
 
@@ -227,7 +246,9 @@ public sealed class ChatFileInboxService(
             UploadUrl: $"{cleanBase}/ucitaj-fajl/{plaintext}",
             ExpiresAt: expiresAt,
             TenantId: tenantId,
-            PurposeHint: tokenEntity.PurposeHint);
+            PurposeHint: tokenEntity.PurposeHint,
+            ExpiresAtLocal: FormatSarajevoLocal(expiresAt),
+            ExpiresInMinutes: Math.Max(1, (int)Math.Round((expiresAt - now).TotalMinutes)));
     }
 
     public async Task<ChatUploadTokenStatusDto> GetUploadTokenStatusAsync(string plaintextToken, CancellationToken ct = default)
@@ -265,6 +286,7 @@ public sealed class ChatFileInboxService(
 
             var isConsumed = token.ConsumedAt.HasValue;
             var isExpired = token.ExpiresAt <= now;
+            var remMinutes = isExpired ? 0 : Math.Max(1, (int)Math.Ceiling((token.ExpiresAt - now).TotalMinutes));
             return new ChatUploadTokenStatusDto(
                 IsValid: !isConsumed && !isExpired,
                 IsConsumed: isConsumed,
@@ -272,7 +294,9 @@ public sealed class ChatFileInboxService(
                 PurposeHint: token.PurposeHint,
                 TenantName: tenantName,
                 UploadedFileName: uploadedFileName,
-                ExpiresAt: token.ExpiresAt);
+                ExpiresAt: token.ExpiresAt,
+                ExpiresAtLocal: FormatSarajevoLocal(token.ExpiresAt),
+                ExpiresInMinutes: remMinutes);
         }
     }
 
@@ -301,7 +325,7 @@ public sealed class ChatFileInboxService(
                 throw DomainException.Conflict("upload_token.consumed", "Ovaj link za učitavanje je već iskorišten. Zatražite novi link u chatu.");
 
             if (token.ExpiresAt <= now)
-                throw DomainException.PreconditionFailed("upload_token.expired", "Link za učitavanje je istekao (važi 30 minuta). Zatražite novi link u chatu.");
+                throw DomainException.PreconditionFailed("upload_token.expired", "Link za učitavanje je istekao (važi 60 minuta). Zatražite novi link u chatu.");
 
             var file = new ChatUploadedFile
             {
@@ -369,7 +393,7 @@ public sealed class ChatFileInboxService(
         {
             total += read;
             if (total > MaxFileSizeBytes)
-                throw DomainException.Validation("chat_file.too_large", "Fajl je prevelik (maksimalno 35 MB).");
+                throw DomainException.Validation("chat_file.too_large", "Fajl je prevelik (maksimalno 100 MB).");
             ms.Write(buffer, 0, read);
         }
 
@@ -389,6 +413,29 @@ public sealed class ChatFileInboxService(
     private static string ComputeSha256Hex(string input) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input))).ToLowerInvariant();
 
-    private static ChatUploadedFileInfo MapInfo(ChatUploadedFile f) =>
-        new(f.Id, f.TenantId, f.ChatSessionId, f.FileName, f.ContentType, f.SizeBytes, f.UploadedAt, f.ExpiresAt, f.ProcessedAt, f.ProcessingSummary);
+    private static TimeZoneInfo ResolveSarajevoTimeZone()
+    {
+        foreach (var id in new[] { "Europe/Sarajevo", "Central European Standard Time" })
+        {
+            try { return TimeZoneInfo.FindSystemTimeZoneById(id); }
+            catch { }
+        }
+        return TimeZoneInfo.CreateCustomTimeZone("CET", TimeSpan.FromHours(1), "CET", "CET");
+    }
+
+    public static string FormatSarajevoLocal(DateTimeOffset utc)
+    {
+        var local = TimeZoneInfo.ConvertTime(utc, SarajevoTz);
+        var label = SarajevoTz.IsDaylightSavingTime(local) ? "CEST" : "CET";
+        return $"{local:dd.MM.yyyy. HH:mm} {label}";
+    }
+
+    private static ChatUploadedFileInfo MapInfo(ChatUploadedFile f)
+    {
+        var rem = Math.Max(0, (int)Math.Ceiling((f.ExpiresAt - DateTimeOffset.UtcNow).TotalMinutes));
+        return new(
+            f.Id, f.TenantId, f.ChatSessionId, f.FileName, f.ContentType, f.SizeBytes,
+            f.UploadedAt, f.ExpiresAt, f.ProcessedAt, f.ProcessingSummary,
+            FormatSarajevoLocal(f.ExpiresAt), rem);
+    }
 }

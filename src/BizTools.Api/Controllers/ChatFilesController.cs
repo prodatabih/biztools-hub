@@ -76,7 +76,7 @@ public sealed class ChatFilesController(ChatFileInboxService fileInbox, IConfigu
 }
 
 /// <summary>
-/// Javni jednokratni endpoint za učitavanje fajla iz vanjskog AI chata (token je kriptografski vezan za korisnika i važi 30 min).
+/// Javni jednokratni endpoint za učitavanje fajla iz vanjskog AI chata (token je kriptografski vezan za korisnika i važi 60 min).
 /// </summary>
 [ApiController]
 [Route("api/v1/public/chat-upload")]

@@ -1,6 +1,7 @@
 using BizTools.Core.Application.Abstractions;
 using BizTools.Core.Contracts.Accounts;
 using BizTools.Core.Contracts.Common;
+using BizTools.Core.Contracts.Events;
 using BizTools.Core.Contracts.Platform;
 using BizTools.Core.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
@@ -13,7 +14,8 @@ namespace BizTools.Core.Application.Services;
 public sealed class ChartOfAccountsService(
     ICoreDbContext db,
     TenantScopeService scopeService,
-    IAuditWriter audit) : IChartOfAccountsService
+    IAuditWriter audit,
+    IEventBus eventBus) : IChartOfAccountsService
 {
     public async Task<IReadOnlyList<CompanyAccountDto>> ListAsync(
         Guid tenantId,
@@ -121,6 +123,7 @@ public sealed class ChartOfAccountsService(
 
         var (classDigit, groupCode, parentCode, inferredSide, inferredCategory) = InferFromCode(code);
 
+        var oldName = entity.Name;
         entity.Code = code;
         entity.Name = request.Name.Trim();
         entity.ClassDigit = classDigit;
@@ -132,6 +135,12 @@ public sealed class ChartOfAccountsService(
         entity.IsActive = request.IsActive;
 
         await db.SaveChangesAsync(ct);
+
+        if (!string.Equals(oldName, entity.Name, StringComparison.Ordinal))
+        {
+            await eventBus.PublishAsync(
+                new CompanyAccountNameUpdatedEvent(tenantId, entity.Code, entity.Name, DateTimeOffset.UtcNow), ct);
+        }
 
         await audit.WriteAsync(
             "core",
@@ -189,7 +198,7 @@ public sealed class ChartOfAccountsService(
             .ToDictionaryAsync(a => a.Code, StringComparer.Ordinal, ct);
 
         var added = 0;
-        var updated = 0;
+        var updatedNames = new List<(string Code, string Name)>();
         foreach (var item in incoming)
         {
             var code = item.Code.Trim();
@@ -205,7 +214,7 @@ public sealed class ChartOfAccountsService(
                 if (IsPlaceholderAccountName(code, existing.Name) && !IsPlaceholderAccountName(code, cleanName))
                 {
                     existing.Name = cleanName;
-                    updated++;
+                    updatedNames.Add((code, cleanName));
                 }
                 continue;
             }
@@ -231,8 +240,14 @@ public sealed class ChartOfAccountsService(
             added++;
         }
 
-        if (added > 0 || updated > 0)
+        if (added > 0 || updatedNames.Count > 0)
             await db.SaveChangesAsync(ct);
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var (code, newName) in updatedNames)
+        {
+            await eventBus.PublishAsync(new CompanyAccountNameUpdatedEvent(tenantId, code, newName, now), ct);
+        }
 
         return added;
     }

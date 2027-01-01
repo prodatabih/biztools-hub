@@ -363,6 +363,157 @@ public sealed class PartnerService(
             created.City, created.Country, created.DefaultPaymentTermsDays, created.ExternalErpCode, created.IsActive);
     }
 
+    public async Task<IReadOnlyDictionary<string, PartnerSummaryDto>> ResolveBatchAsync(
+        Guid tenantId,
+        IReadOnlyList<ResolvePartnerBatchItem> items,
+        CancellationToken ct = default)
+    {
+        var result = new Dictionary<string, PartnerSummaryDto>(StringComparer.OrdinalIgnoreCase);
+        if (items.Count == 0)
+            return result;
+
+        await scopeService.EnsureCanReadTenantAsync(tenantId, ct);
+
+        var needsWrite = items.Any(x => x.CreateIfMissing);
+        if (needsWrite)
+            await scopeService.EnsureCanWriteTenantAsync(tenantId, ct);
+
+        // 1 SQL upit: učitaj sve postojeće partnere firme u memoriju
+        var existing = await db.Partners
+            .Where(p => p.TenantId == tenantId)
+            .ToListAsync(ct);
+
+        var byJib = new Dictionary<string, Partner>(StringComparer.Ordinal);
+        var byErp = new Dictionary<string, Partner>(StringComparer.OrdinalIgnoreCase);
+        var byCode = new Dictionary<string, Partner>(StringComparer.OrdinalIgnoreCase);
+        var byName = new Dictionary<string, Partner>(StringComparer.OrdinalIgnoreCase);
+        var usedCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var p in existing)
+        {
+            usedCodes.Add(p.Code);
+            if (!string.IsNullOrWhiteSpace(p.TaxIdJib)) byJib.TryAdd(p.TaxIdJib, p);
+            if (!string.IsNullOrWhiteSpace(p.ExternalErpCode)) byErp.TryAdd(p.ExternalErpCode, p);
+            byCode.TryAdd(p.Code, p);
+            if (!string.IsNullOrWhiteSpace(p.Name)) byName.TryAdd(p.Name.Trim(), p);
+        }
+
+        var nextSeq = existing.Count + 1;
+        string NextCode()
+        {
+            while (true)
+            {
+                var candidate = $"P-{nextSeq:D4}";
+                nextSeq++;
+                if (usedCodes.Add(candidate))
+                    return candidate;
+            }
+        }
+
+        var createdCount = 0;
+        var updatedCount = 0;
+        var now = DateTimeOffset.UtcNow;
+
+        foreach (var item in items)
+        {
+            if (result.ContainsKey(item.Key))
+                continue;
+
+            var jib = TruncateOptional(item.TaxIdJib, 20);
+            var erpCode = TruncateOptional(item.ExternalErpCode, 64);
+            var name = TruncateOptional(item.Name, 200);
+            if (jib is null && erpCode is null && name is null)
+                continue;
+
+            Partner? found = null;
+            if (jib is not null) byJib.TryGetValue(jib, out found);
+            if (found is null && erpCode is not null)
+            {
+                if (!byErp.TryGetValue(erpCode, out found))
+                    byCode.TryGetValue(erpCode, out found);
+            }
+            if (found is null && name is not null)
+                byName.TryGetValue(name, out found);
+
+            if (found is not null)
+            {
+                if (item.CreateIfMissing)
+                {
+                    var changed = false;
+                    if (name is not null &&
+                        found.Name.StartsWith("Partner ", StringComparison.OrdinalIgnoreCase) &&
+                        !name.StartsWith("Partner ", StringComparison.OrdinalIgnoreCase))
+                    {
+                        found.Name = name;
+                        byName.TryAdd(name, found);
+                        changed = true;
+                    }
+                    if (erpCode is not null && string.IsNullOrWhiteSpace(found.ExternalErpCode))
+                    {
+                        found.ExternalErpCode = erpCode;
+                        byErp.TryAdd(erpCode, found);
+                        changed = true;
+                    }
+                    if (item.IsCustomer && !found.IsCustomer) { found.IsCustomer = true; changed = true; }
+                    if (item.IsSupplier && !found.IsSupplier) { found.IsSupplier = true; changed = true; }
+                    if (changed) updatedCount++;
+                }
+
+                result[item.Key] = MapSummary(found);
+                continue;
+            }
+
+            if (!item.CreateIfMissing)
+                continue;
+
+            var effectiveName = name ?? (jib is not null ? $"Partner {jib}" : $"Partner {erpCode}");
+            var created = new Partner
+            {
+                TenantId = tenantId,
+                Code = NextCode(),
+                Name = effectiveName,
+                TaxIdJib = jib,
+                VatNumber = null,
+                IsCustomer = item.IsCustomer || !item.IsSupplier,
+                IsSupplier = item.IsSupplier,
+                IsBank = false,
+                IsInstitution = false,
+                Country = "BiH",
+                ExternalErpCode = erpCode,
+                IsActive = true,
+                CreatedAt = now
+            };
+            db.Partners.Add(created);
+            createdCount++;
+
+            if (jib is not null) byJib.TryAdd(jib, created);
+            if (erpCode is not null) byErp.TryAdd(erpCode, created);
+            byCode.TryAdd(created.Code, created);
+            byName.TryAdd(created.Name, created);
+
+            result[item.Key] = MapSummary(created);
+        }
+
+        if (createdCount > 0 || updatedCount > 0)
+        {
+            await db.SaveChangesAsync(ct);
+
+            if (createdCount > 0)
+            {
+                await audit.WriteAsync(
+                    "core",
+                    "partner.batch_created",
+                    "Partner",
+                    null,
+                    $"Masovno dodato {createdCount} partnera (dopunjeno: {updatedCount}) pri uvozu glavne knjige.",
+                    tenantId: tenantId,
+                    ct: ct);
+            }
+        }
+
+        return result;
+    }
+
     private static string? TruncateOptional(string? value, int maxLen)
     {
         var t = NormalizeOptional(value);

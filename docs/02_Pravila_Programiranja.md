@@ -184,3 +184,16 @@ Svaki PR / zadatak koji dodaje novi modul u **BizTools OS** smije se spojiti na 
 - [ ] Svi ekrani su provjereni u svijetloj i tamnoj temi, štampi i na širini `390px`, sa sva 4 stanja ekrana.
 - [ ] Svaki endpoint ima MCP alat sa identičnim pravima ili obrazložen `[NoMcp]`, osjetljiva polja imaju `[NotForChat]`, a `BizTools.ArchitectureTests` i svi testovi prolaze na CI-ju.
 - [ ] Dopunjena je kratka dokumentacija modula u `docs/modules/` i zabilježena dopuna u `00_Specifikacija_BizTools_OS.md`.
+
+---
+
+## 9. Standard za višemilionski promet (*High-Volume ERP Scale*)
+
+Svaki dalji razvoj postojećih i novih modula u **BizTools OS** projektuje se unaprijed za **višemilionski broj knjiženja / transakcija** i rad kroz **AI chat (MCP + ugrađeni asistent) i web aplikaciju**:
+
+1. **Streaming parsiranje fajlova:** za velike Excel/CSV fajlove zabranjeni su DOM parseri (`ClosedXML` za desetine hiljada redova); koristiti streaming SAX (`DocumentFormat.OpenXml.OpenXmlReader`) i čitanje iz `Stream`-a bez base64 inflacije (multipart upload do `100 MB`).
+2. **RLS-sigurni bulk upisi i brisanja:** za transakcijske tabele zabranjeni su `AddRange` + `SaveChangesAsync` i `RemoveRange` na hiljadama redova; koristiti `ExecuteDeleteAsync` / `ExecuteUpdateAsync` i batchirani PostgreSQL `INSERT ... SELECT * FROM unnest(...)` (5.000 redova po batchu, potpuno kompatibilan sa `FORCE ROW LEVEL SECURITY` unutar atomske transakcije).
+3. **Nula N+1 upita:** rješavanje partnera, konta i šifarnika vršiti skupno (`ResolveBatchAsync`, `EnsureAccountsExistAsync`) — 1 `SELECT` + in-memory match + 1 bulk upis + 1 sumarni audit.
+4. **Hibridni asinhroni poslovi za operacije duže od nekoliko sekundi:** svaka masovna operacija ide kroz `ImportJob` / `BackgroundService` sa `BackgroundExecutionContext` (puni PostgreSQL RLS i prava pokretača nezavisno od HTTP/MCP timeout-a), idempotentnim spajanjem na aktivan posao, hibridnim čekanjem (`≤ 12s`) i status pollingom (`status_uvoza`, `lista_uvoza_poslova`).
+5. **100% Chat-First paritet:** svaka nova akcija u web aplikaciji ima jednakopravnu podršku kroz ugrađeni AI asistent i vanjske MCP klijente (Gemini, ChatGPT, Claude) sa identičnim pravima korisnika.
+

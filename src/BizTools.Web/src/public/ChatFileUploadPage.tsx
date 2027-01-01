@@ -71,7 +71,7 @@ export function ChatFileUploadPage() {
             description={
               status?.tenantName
                 ? `Firma: ${status.tenantName}${status.purposeHint ? ` · ${status.purposeHint}` : ''}`
-                : status?.purposeHint ?? 'Excel (.xlsx, .xls), CSV, XML ili PDF fajl (maks. 35 MB)'
+                : status?.purposeHint ?? 'Excel (.xlsx, .xls), CSV, XML ili PDF fajl (maks. 100 MB)'
             }
           />
 
@@ -113,7 +113,7 @@ export function ChatFileUploadPage() {
                   </span>
                 ) : (
                   <span>
-                    Ovaj jednokratni link više nije aktivan (važi 30 minuta). Zatražite novi link u svom AI chatu.
+                    Ovaj jednokratni link više nije aktivan (važi 60 minuta). Zatražite novi link u svom AI chatu.
                   </span>
                 )}
               </Notice>
@@ -150,12 +150,22 @@ export function ChatFileUploadPage() {
                   <div className="mt-1 text-xs text-ink-soft">
                     {selectedFile
                       ? `${formatBytes(selectedFile.size)} · Kliknite ponovo za promjenu fajla`
-                      : 'Podržani formati: .xlsx, .xls, .csv, .xml, .pdf (do 35 MB)'}
+                      : 'Podržani formati: .xlsx, .xls, .csv, .xml, .pdf (do 100 MB)'}
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2">
-                  <Badge tone="neutral">Jednokratni sigurni link</Badge>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge tone="neutral">Jednokratni sigurni link</Badge>
+                    {status.expiresAtLocal && (
+                      <span className="text-xs text-ink-soft">
+                        Važi do: <strong className="text-ink">{status.expiresAtLocal}</strong>
+                        {typeof status.expiresInMinutes === 'number' && status.expiresInMinutes > 0
+                          ? ` (${status.expiresInMinutes} min)`
+                          : ''}
+                      </span>
+                    )}
+                  </div>
                   <Button
                     variant="primary"
                     disabled={!selectedFile || uploadMutation.isPending}

@@ -24,7 +24,7 @@ public sealed class McpChatFileTools(
 
     [McpMirrors(typeof(ChatFilesController), nameof(ChatFilesController.CreateUploadLink))]
     [McpServerTool(Name = "kreiraj_link_za_ucitavanje_fajla", ReadOnly = false, Title = "Kreiraj jednokratni link za učitavanje fajla")]
-    [Description("Kreira siguran jednokratni web link (važi 30 minuta) putem kojeg korisnik iz vanjskog chata (Gemini, ChatGPT, Claude) jednim klikom učita Excel (.xlsx), CSV ili XML fajl na BizTools server. Koristi OBAVEZNO kada korisnik želi uvesti Excel fajl a fajl još nije u listi moji_ucitani_fajlovi — NIKADA ne pokušavaj čitati .xlsx u Pythonu niti ručno prepisivati stotine redova!")]
+    [Description("Kreira siguran jednokratni web link (važi 60 minuta, do 100 MB; vraća i lokalno BiH vrijeme expiresAtLocal i expiresInMinutes) putem kojeg korisnik iz vanjskog chata (Gemini, ChatGPT, Claude) jednim klikom učita Excel (.xlsx), CSV ili XML fajl na BizTools server. Koristi OBAVEZNO kada korisnik želi uvesti Excel fajl a fajl još nije u listi moji_ucitani_fajlovi — NIKADA ne pokušavaj čitati .xlsx u Pythonu niti ručno prepisivati stotine redova!")]
     public Task<string> KreirajLinkZaUcitavanjeFajla(
         [Description("Opcioni ID firme (GUID) za koju se fajl učitava.")] Guid? firmaId = null,
         [Description("Kratak opis namjene (npr. 'Glavna knjiga 2025' ili 'Bruto bilans 2025').")] string? namjena = null,

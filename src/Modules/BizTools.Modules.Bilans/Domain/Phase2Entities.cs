@@ -65,6 +65,32 @@ public sealed class LedgerEntry
 }
 
 /// <summary>
+/// Trajni status asinhronog posla uvoza (glavna knjiga / kartice konta ili bruto bilans) za višemilionske fajlove bez HTTP/MCP timeout-a.
+/// </summary>
+public sealed class ImportJob
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid TenantId { get; set; }
+    public Guid FiscalPeriodId { get; set; }
+    public Guid FileId { get; set; }
+    public string FileName { get; set; } = string.Empty;
+    public string JobType { get; set; } = "Ledger"; // Ledger | TrialBalance
+    public string Status { get; set; } = "Queued"; // Queued | Running | Completed | Failed
+    public string Stage { get; set; } = "U redu za obradu";
+    public int ProgressPct { get; set; }
+    public int TotalRows { get; set; }
+    public int ProcessedRows { get; set; }
+    public string OptionsJson { get; set; } = "{}";
+    public string? ResultJson { get; set; }
+    public string? ErrorMessage { get; set; }
+    public Guid CreatedByUserId { get; set; }
+    public string CreatedByEmail { get; set; } = string.Empty;
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? StartedAt { get; set; }
+    public DateTimeOffset? CompletedAt { get; set; }
+}
+
+/// <summary>
 /// AI-asistirani nacrt i odobrena verzija Bilješki uz finansijske izvještaje.
 /// </summary>
 public sealed class FinancialNotesDraft

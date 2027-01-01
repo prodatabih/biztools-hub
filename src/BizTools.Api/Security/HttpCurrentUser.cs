@@ -8,28 +8,32 @@ namespace BizTools.Api.Security;
 /// <summary>
 /// Čita identitet, permisije, dodijeljene firme i correlationId trenutnog HTTP ili MCP zahtjeva.
 /// </summary>
-public sealed class HttpCurrentUser(IHttpContextAccessor httpContextAccessor) : ICurrentUser
+public sealed class HttpCurrentUser(
+    IHttpContextAccessor httpContextAccessor,
+    BackgroundExecutionContext backgroundContext) : ICurrentUser
 {
     public const string McpTokenIdClaimType = "mcp_token_id";
     public const string McpTokenNameClaimType = "mcp_token_name";
     public const string CorrelationIdItemKey = "BizTools.CorrelationId";
 
     private ClaimsPrincipal? Principal => httpContextAccessor.HttpContext?.User;
+    private BackgroundUserSnapshot? Bg => httpContextAccessor.HttpContext is null ? backgroundContext.Current : null;
 
-    public bool IsAuthenticated => Principal?.Identity?.IsAuthenticated == true;
+    public bool IsAuthenticated => Principal?.Identity?.IsAuthenticated == true || Bg is not null;
 
     public Guid? UserId
     {
         get
         {
+            if (Bg is not null) return Bg.UserId;
             var raw = Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
             return Guid.TryParse(raw, out var id) ? id : null;
         }
     }
 
-    public string? Email => Principal?.FindFirstValue(ClaimTypes.Email) ?? Principal?.Identity?.Name;
+    public string? Email => Bg?.Email ?? Principal?.FindFirstValue(ClaimTypes.Email) ?? Principal?.Identity?.Name;
 
-    public string? FullName => Principal?.FindFirstValue(AppUserClaimsPrincipalFactory.FullNameClaimType);
+    public string? FullName => Bg?.FullName ?? Principal?.FindFirstValue(AppUserClaimsPrincipalFactory.FullNameClaimType);
 
     public bool IsMcpRequest => McpTokenId.HasValue;
 
@@ -48,6 +52,7 @@ public sealed class HttpCurrentUser(IHttpContextAccessor httpContextAccessor) : 
     {
         get
         {
+            if (Bg is not null) return Bg.CorrelationId;
             var ctx = httpContextAccessor.HttpContext;
             if (ctx?.Items.TryGetValue(CorrelationIdItemKey, out var value) == true && value is string s && !string.IsNullOrWhiteSpace(s))
                 return s;
@@ -59,6 +64,7 @@ public sealed class HttpCurrentUser(IHttpContextAccessor httpContextAccessor) : 
     {
         get
         {
+            if (Bg is not null) return Bg.Permissions;
             if (!IsAuthenticated || Principal is null)
                 return new HashSet<string>(StringComparer.Ordinal);
 
@@ -72,6 +78,7 @@ public sealed class HttpCurrentUser(IHttpContextAccessor httpContextAccessor) : 
     {
         get
         {
+            if (Bg is not null) return Bg.AllowedTenantIds;
             if (!IsAuthenticated || Principal is null)
                 return new HashSet<Guid>();
 

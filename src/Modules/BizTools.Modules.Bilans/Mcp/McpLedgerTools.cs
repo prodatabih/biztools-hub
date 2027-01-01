@@ -14,7 +14,7 @@ namespace BizTools.Modules.Bilans.Mcp;
 
 [McpServerToolType]
 [RequiresModule(BilansPermissions.ModuleKey)]
-public sealed class McpLedgerTools(IMcpToolRunner runner, LedgerService ledger, IPlatformFileInbox fileInbox)
+public sealed class McpLedgerTools(IMcpToolRunner runner, LedgerService ledger, BilansImportJobService importJobs)
 {
     [McpMirrors(typeof(LedgerController), nameof(LedgerController.Query))]
     [HasAnyPermission(BilansPermissions.ImportsAssignedRead, BilansPermissions.ImportsAllRead)]
@@ -76,20 +76,15 @@ public sealed class McpLedgerTools(IMcpToolRunner runner, LedgerService ledger, 
     [McpMirrors(typeof(LedgerController), nameof(LedgerController.ImportFromUploadedFile))]
     [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
     [McpServerTool(Name = "uvezi_ucitanu_karticu_konta", ReadOnly = false, Title = "Uvezi glavnu knjigu / karticu konta iz Excel/CSV fajla")]
-    [Description("Deterministički parsira i uvozi cijeli Excel (.xlsx/.xls) ili CSV fajl glavne knjige / kartice konta koji je korisnik učitao u BizTools sandučić (fajlId iz moji_ucitani_fajlovi ili prilog u ugrađenom chatu). Ako fajl još nije učitan, prvo pozovi kreiraj_link_za_ucitavanje_fajla.")]
+    [Description("Pokreće deterministički pozadinski uvoz cijelog Excel (.xlsx/.xls) ili CSV fajla glavne knjige / kartice konta iz BizTools sandučića (fajlId iz moji_ucitani_fajlovi ili priloga poruke). Za manje fajlove vraća gotov rezultat odmah (status='Completed'); za velike fajlove (desetine hiljada ili milioni stavki) vraća status='Running' i jobId bez timeout-a — tada pozovi status_uvoza(jobId) dok status ne postane 'Completed'. Ako fajl još nije učitan, prvo pozovi kreiraj_link_za_ucitavanje_fajla.")]
     public Task<string> UveziUcitanuKarticuKonta(
         [Description("Id firme (GUID).")] Guid firmaId,
         [Description("Id fiskalnog perioda (GUID).")] Guid periodId,
         [Description("Id učitanog fajla (GUID) iz moji_ucitani_fajlovi ili priloga poruke.")] Guid fajlId,
         [Description("Zamijeni postojeće stavke za ista konta u periodu (podrazumijevano true).")] bool zamijeniPostojece = true,
         [Description("Ako je true, fajl sadrži početno stanje (PS) pa aplikacija automatski generiše mjesečne i godišnji bruto bilans.")] bool ukljucujePocetnoStanje = false,
+        [Description("Maksimalno sekundi sinhronog čekanja prije vraćanja jobId-a (0–20, podrazumijevano 12).")] int cekajSekundi = 12,
         CancellationToken ct = default) =>
-        runner.RunAsync("uvezi_ucitanu_karticu_konta", new { firmaId, periodId, fajlId, zamijeniPostojece, ukljucujePocetnoStanje }, async () =>
-        {
-            var file = await fileInbox.OpenReadAsync(fajlId, firmaId, ct);
-            await using var stream = new MemoryStream(file.Content, writable: false);
-            var summary = await ledger.ImportFromFileAsync(firmaId, periodId, stream, file.Info.FileName, zamijeniPostojece, ukljucujePocetnoStanje, ct);
-            await fileInbox.MarkProcessedAsync(fajlId, $"Uvezena kartica konta ({summary.ImportedCount} stavki, {summary.DistinctAccounts} konta).", ct);
-            return summary;
-        }, ct);
+        runner.RunAsync("uvezi_ucitanu_karticu_konta", new { firmaId, periodId, fajlId, zamijeniPostojece, ukljucujePocetnoStanje, cekajSekundi },
+            () => importJobs.EnqueueUploadedLedgerImportAsync(firmaId, periodId, fajlId, zamijeniPostojece, ukljucujePocetnoStanje, cekajSekundi, ct), ct);
 }

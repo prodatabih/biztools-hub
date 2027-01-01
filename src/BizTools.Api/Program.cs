@@ -7,9 +7,15 @@ using BizTools.Core.Infrastructure;
 using BizTools.Core.Infrastructure.Persistence;
 using BizTools.Modules.Bilans;
 using BizTools.Modules.Kamate;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.HttpOverrides;
 
 var builder = WebApplication.CreateBuilder(args);
+
+builder.Services.Configure<FormOptions>(options =>
+{
+    options.MultipartBodyLengthLimit = 110L * 1024 * 1024;
+});
 
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {

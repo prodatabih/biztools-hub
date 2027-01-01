@@ -14,7 +14,7 @@ namespace BizTools.Modules.Bilans.Api;
 [ApiController]
 [RequiresModule(BilansPermissions.ModuleKey)]
 [Route("api/v1/bilans/trial-balance")]
-public sealed class TrialBalanceController(TrialBalanceService trialBalance, IPlatformFileInbox fileInbox) : ControllerBase
+public sealed class TrialBalanceController(TrialBalanceService trialBalance, BilansImportJobService importJobs) : ControllerBase
 {
     [HttpGet]
     [HasAnyPermission(BilansPermissions.ImportsAssignedRead, BilansPermissions.ImportsAllRead)]
@@ -51,7 +51,7 @@ public sealed class TrialBalanceController(TrialBalanceService trialBalance, IPl
     [HttpPost("upload")]
     [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
     [NoMcp("Učitavanje binarnih XLSX/CSV/XML fajlova vrši se kroz aplikaciju; strukturirani unos dostupan je kroz alat uvezi_bruto_bilans.")]
-    [RequestSizeLimit(25 * 1024 * 1024)]
+    [RequestSizeLimit(105 * 1024 * 1024)]
     public async Task<ActionResult<TrialBalanceImportSummaryDto>> UploadFile(
         [FromForm] Guid tenantId,
         [FromForm] Guid fiscalPeriodId,
@@ -112,19 +112,26 @@ public sealed class TrialBalanceController(TrialBalanceService trialBalance, IPl
         Guid FiscalPeriodId,
         Guid FileId,
         Guid? TemplateId = null,
-        TrialBalanceImportMode ImportMode = TrialBalanceImportMode.Cumulative);
+        TrialBalanceImportMode ImportMode = TrialBalanceImportMode.Cumulative,
+        int WaitSeconds = 12);
 
     [HttpPost("import-uploaded")]
     [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
-    public async Task<ActionResult<TrialBalanceImportSummaryDto>> ImportFromUploadedFile(
+    public async Task<ActionResult<ImportJobStatusDto>> ImportFromUploadedFile(
         [FromBody] ImportUploadedTrialBalanceRequest request,
         CancellationToken ct = default)
     {
-        var file = await fileInbox.OpenReadAsync(request.FileId, request.TenantId, ct);
-        await using var stream = new MemoryStream(file.Content, writable: false);
-        var summary = await trialBalance.ImportFromFileAsync(
-            request.TenantId, request.FiscalPeriodId, stream, file.Info.FileName, request.TemplateId, request.ImportMode, ct);
-        await fileInbox.MarkProcessedAsync(request.FileId, $"Uvezen bruto bilans ({summary.PeriodLabel}, ravnoteža: {(summary.IsBalanced ? "DA" : "NE")}).", ct);
-        return Created(string.Empty, summary);
+        var job = await importJobs.EnqueueUploadedTrialBalanceImportAsync(
+            request.TenantId,
+            request.FiscalPeriodId,
+            request.FileId,
+            request.TemplateId,
+            request.ImportMode,
+            request.WaitSeconds,
+            ct);
+
+        return job.Status is "Queued" or "Running"
+            ? Accepted(job)
+            : Ok(job);
     }
 }

@@ -91,6 +91,8 @@ public static class CoreServiceCollectionExtensions
 
         services.AddDataProtection();
         services.AddHttpClient();
+        services.AddSingleton<BackgroundExecutionContext>();
+        services.AddSingleton<IBackgroundExecutionContext>(sp => sp.GetRequiredService<BackgroundExecutionContext>());
         services.AddSingleton<IPlatformAiClient, PlatformAiClient>();
         services.AddScoped<AiSettingsService>();
         services.AddScoped<ChatFileInboxService>();

@@ -20,6 +20,7 @@ public interface IBilansDbContext
     DbSet<ReportSnapshot> ReportSnapshots { get; }
     DbSet<AccountingPolicy> AccountingPolicies { get; }
     DbSet<LedgerEntry> LedgerEntries { get; }
+    DbSet<ImportJob> ImportJobs { get; }
     DbSet<FinancialNotesDraft> FinancialNotes { get; }
     DbSet<SavedAnalysis> SavedAnalyses { get; }
     DbSet<ManagementPnlRule> ManagementPnlRules { get; }
@@ -97,6 +98,23 @@ public sealed record ParsedLedgerRow(
     string? ProfitCenter = null,
     string? ProjectCode = null,
     string? AccountName = null);
+
+/// <summary>
+/// Brzi bulk upis i atomska zamjena stavki glavne knjige (PostgreSQL UNNEST INSERT + ExecuteDelete, 100% kompatibilno sa FORCE RLS).
+/// </summary>
+public interface ILedgerBulkStore
+{
+    Task<T> ExecuteInTransactionAsync<T>(Func<CancellationToken, Task<T>> action, CancellationToken ct = default);
+
+    Task ReplaceAndBulkInsertAsync(
+        Guid tenantId,
+        Guid fiscalPeriodId,
+        bool replaceExisting,
+        IReadOnlyList<string> accountCodesToReplace,
+        IReadOnlyList<LedgerEntry> entries,
+        Action<int>? onBatchInserted = null,
+        CancellationToken ct = default);
+}
 
 public interface IDocumentTextExtractor
 {

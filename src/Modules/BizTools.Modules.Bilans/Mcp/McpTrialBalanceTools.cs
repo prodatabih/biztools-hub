@@ -15,7 +15,7 @@ namespace BizTools.Modules.Bilans.Mcp;
 
 [McpServerToolType]
 [RequiresModule(BilansPermissions.ModuleKey)]
-public sealed class McpTrialBalanceTools(IMcpToolRunner runner, TrialBalanceService trialBalance, IPlatformFileInbox fileInbox)
+public sealed class McpTrialBalanceTools(IMcpToolRunner runner, TrialBalanceService trialBalance, BilansImportJobService importJobs)
 {
     [McpMirrors(typeof(TrialBalanceController), nameof(TrialBalanceController.GetActive))]
     [HasAnyPermission(BilansPermissions.ImportsAssignedRead, BilansPermissions.ImportsAllRead)]
@@ -58,20 +58,15 @@ public sealed class McpTrialBalanceTools(IMcpToolRunner runner, TrialBalanceServ
     [McpMirrors(typeof(TrialBalanceController), nameof(TrialBalanceController.ImportFromUploadedFile))]
     [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
     [McpServerTool(Name = "uvezi_ucitani_bruto_bilans", ReadOnly = false, Title = "Uvezi bruto bilans iz Excel/CSV/XML fajla")]
-    [Description("Deterministički parsira i uvozi Excel (.xlsx/.xls), CSV ili XML fajl bruto bilansa koji je korisnik učitao u BizTools sandučić (fajlId iz moji_ucitani_fajlovi ili priloga poruke). Ako fajl još nije učitan, prvo pozovi kreiraj_link_za_ucitavanje_fajla.")]
+    [Description("Pokreće deterministički pozadinski uvoz Excel (.xlsx/.xls), CSV ili XML fajla bruto bilansa iz BizTools sandučića (fajlId iz moji_ucitani_fajlovi ili priloga poruke). Ako obrada traje duže od cekajSekundi, vraća status='Running' i jobId bez timeout-a — tada pozovi status_uvoza(jobId). Ako fajl još nije učitan, prvo pozovi kreiraj_link_za_ucitavanje_fajla.")]
     public Task<string> UveziUcitaniBrutoBilans(
         [Description("Id firme (GUID).")] Guid firmaId,
         [Description("Id fiskalnog perioda (GUID).")] Guid periodId,
         [Description("Id učitanog fajla (GUID) iz moji_ucitani_fajlovi ili priloga poruke.")] Guid fajlId,
         [Description("Opcioni Id šablona mapiranja kolona (GUID).")] Guid? sablonId = null,
         [Description("Način uvoza: Cumulative ili Periodic.")] TrialBalanceImportMode nacin = TrialBalanceImportMode.Cumulative,
+        [Description("Maksimalno sekundi sinhronog čekanja prije vraćanja jobId-a (0–20, podrazumijevano 12).")] int cekajSekundi = 12,
         CancellationToken ct = default) =>
-        runner.RunAsync("uvezi_ucitani_bruto_bilans", new { firmaId, periodId, fajlId, sablonId, nacin }, async () =>
-        {
-            var file = await fileInbox.OpenReadAsync(fajlId, firmaId, ct);
-            await using var stream = new MemoryStream(file.Content, writable: false);
-            var summary = await trialBalance.ImportFromFileAsync(firmaId, periodId, stream, file.Info.FileName, sablonId, nacin, ct);
-            await fileInbox.MarkProcessedAsync(fajlId, $"Uvezen bruto bilans ({summary.PeriodLabel}, ravnoteža: {(summary.IsBalanced ? "DA" : "NE")}).", ct);
-            return summary;
-        }, ct);
+        runner.RunAsync("uvezi_ucitani_bruto_bilans", new { firmaId, periodId, fajlId, sablonId, nacin, cekajSekundi },
+            () => importJobs.EnqueueUploadedTrialBalanceImportAsync(firmaId, periodId, fajlId, sablonId, nacin, cekajSekundi, ct), ct);
 }

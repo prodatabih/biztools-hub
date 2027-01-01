@@ -134,7 +134,9 @@ public sealed record ChatUploadedFileInfo(
     DateTimeOffset UploadedAt,
     DateTimeOffset ExpiresAt,
     DateTimeOffset? ProcessedAt,
-    string? ProcessingSummary);
+    string? ProcessingSummary,
+    string? ExpiresAtLocal = null,
+    int? ExpiresInMinutes = null);
 
 /// <summary>
 /// Sadržaj učitanog fajla za determinističko C# parsiranje u modulima.
@@ -150,7 +152,24 @@ public sealed record ChatUploadLinkDto(
     string UploadUrl,
     DateTimeOffset ExpiresAt,
     Guid? TenantId,
-    string? PurposeHint);
+    string? PurposeHint,
+    string? ExpiresAtLocal = null,
+    int ExpiresInMinutes = 60);
+
+/// <summary>
+/// Omogućava pozadinskim worker servisima (BackgroundService) da izvršavaju poslove u tačnom
+/// sigurnosnom i RLS kontekstu korisnika koji je pokrenuo posao, bez slabljenja izolacije.
+/// </summary>
+public interface IBackgroundExecutionContext
+{
+    IDisposable BeginScope(
+        Guid userId,
+        string email,
+        string fullName,
+        IReadOnlySet<string> permissions,
+        IReadOnlySet<Guid> allowedTenantIds,
+        string? correlationId = null);
+}
 
 /// <summary>
 /// Centralni privremeni sandučić za fajlove (Excel, CSV, XML, PDF) učitane kroz AI asistent ili vanjski MCP chat.

@@ -30,6 +30,7 @@ public sealed class BilansDbContext(DbContextOptions<BilansDbContext> options)
     // Faza 2: Politike, kartice konta i bilješke
     public DbSet<AccountingPolicy> AccountingPolicies => Set<AccountingPolicy>();
     public DbSet<LedgerEntry> LedgerEntries => Set<LedgerEntry>();
+    public DbSet<ImportJob> ImportJobs => Set<ImportJob>();
     public DbSet<FinancialNotesDraft> FinancialNotes => Set<FinancialNotesDraft>();
 
     // Faza 3: Ad-hoc analitika
@@ -174,6 +175,21 @@ public sealed class BilansDbContext(DbContextOptions<BilansDbContext> options)
             e.HasIndex(l => new { l.TenantId, l.CorePartnerId });
             e.HasIndex(l => new { l.TenantId, l.FiscalPeriodId, l.ProfitCenter, l.CostCenter });
             e.HasOne(l => l.FiscalPeriod).WithMany().HasForeignKey(l => l.FiscalPeriodId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<ImportJob>(e =>
+        {
+            e.ToTable("import_jobs");
+            e.HasKey(j => j.Id);
+            e.Property(j => j.FileName).HasMaxLength(260).IsRequired();
+            e.Property(j => j.JobType).HasMaxLength(32).IsRequired();
+            e.Property(j => j.Status).HasMaxLength(32).IsRequired();
+            e.Property(j => j.Stage).HasMaxLength(240).IsRequired();
+            e.Property(j => j.OptionsJson).IsRequired();
+            e.Property(j => j.ErrorMessage).HasMaxLength(1000);
+            e.Property(j => j.CreatedByEmail).HasMaxLength(256).IsRequired();
+            e.HasIndex(j => new { j.TenantId, j.CreatedAt });
+            e.HasIndex(j => new { j.TenantId, j.FileId, j.FiscalPeriodId, j.Status });
         });
 
         builder.Entity<FinancialNotesDraft>(e =>

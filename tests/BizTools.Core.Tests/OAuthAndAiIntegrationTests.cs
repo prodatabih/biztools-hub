@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
@@ -5,6 +6,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using BizTools.Core.Infrastructure.Ai;
+using DocumentFormat.OpenXml;
+using DocumentFormat.OpenXml.Packaging;
+using DocumentFormat.OpenXml.Spreadsheet;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.WebUtilities;
 using Xunit;
@@ -661,6 +665,8 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         var linkJson = await linkResp.Content.ReadFromJsonAsync<JsonElement>();
         var uploadUrl = linkJson.GetProperty("uploadUrl").GetString()!;
         Assert.Contains("/ucitaj-fajl/bt_up_", uploadUrl);
+        Assert.InRange(linkJson.GetProperty("expiresInMinutes").GetInt32(), 55, 61);
+        Assert.False(string.IsNullOrWhiteSpace(linkJson.GetProperty("expiresAtLocal").GetString()));
         var uploadToken = uploadUrl.Split("/ucitaj-fajl/", StringSplitOptions.RemoveEmptyEntries)[1];
 
         // 4. Neautorizovani klijent (telefon/browser) provjerava status i učitava CSV glavnu knjigu
@@ -673,6 +679,8 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         var tokenStatus = await publicClient.GetFromJsonAsync<JsonElement>($"/api/v1/public/chat-upload/{uploadToken}");
         Assert.True(tokenStatus.GetProperty("isValid").GetBoolean());
         Assert.False(tokenStatus.GetProperty("isConsumed").GetBoolean());
+        Assert.InRange(tokenStatus.GetProperty("expiresInMinutes").GetInt32(), 55, 61);
+        Assert.False(string.IsNullOrWhiteSpace(tokenStatus.GetProperty("expiresAtLocal").GetString()));
 
         var csvContent =
             "Konto;Naziv konta;Datum;Sifra partnera;Partner;Opis;Duguje;Potrazuje\n" +
@@ -700,24 +708,33 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         var replayResp = await publicClient.PostAsync($"/api/v1/public/chat-upload/{uploadToken}", form2);
         Assert.Equal(HttpStatusCode.Conflict, replayResp.StatusCode);
 
-        // 5. Deterministički uvoz učitanog fajla kroz import-uploaded endpoint
+        // 5. Deterministički uvoz učitanog fajla kroz hibridni async import-uploaded endpoint
         var importResp = await adminClient.PostAsJsonAsync("/api/v1/bilans/ledger/import-uploaded", new
         {
             tenantId,
             fiscalPeriodId = periodId,
             fileId,
             replaceExisting = true,
-            includesOpeningBalance = true
+            includesOpeningBalance = true,
+            waitSeconds = 12
         });
-        Assert.Equal(HttpStatusCode.Created, importResp.StatusCode);
-        var importJson = await importResp.Content.ReadFromJsonAsync<JsonElement>();
-        Assert.Equal(6, importJson.GetProperty("importedCount").GetInt32());
-        Assert.Equal(3, importJson.GetProperty("matchedCorePartnersCount").GetInt32());
+        Assert.True(importResp.StatusCode is HttpStatusCode.OK or HttpStatusCode.Accepted);
+        var jobJson = await importResp.Content.ReadFromJsonAsync<JsonElement>();
+        var jobId = jobJson.GetProperty("jobId").GetGuid();
+        jobJson = await WaitForImportJobAsync(adminClient, jobId, jobJson);
+        Assert.Equal("Completed", jobJson.GetProperty("status").GetString());
+        var summaryJson = jobJson.GetProperty("summary");
+        Assert.Equal(6, summaryJson.GetProperty("importedCount").GetInt32());
+        Assert.Equal(3, summaryJson.GetProperty("matchedCorePartnersCount").GetInt32());
+
+        // Provjera liste poslova uvoza
+        var jobsList = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/bilans/import-jobs?tenantId={tenantId}");
+        Assert.Contains(jobsList.EnumerateArray(), j => j.GetProperty("jobId").GetGuid() == jobId);
 
         // 5a. Provjera da su prepoznati NAZIVI konta upisani u Kontni plan firme (uključujući "4320 - Dobavljaci u zemlji")
         var accounts = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/tenants/{tenantId}/accounts");
-        var accMap = accounts.EnumerateArray()
-            .ToDictionary(a => a.GetProperty("code").GetString()!, a => a.GetProperty("name").GetString()!);
+        var accList = accounts.EnumerateArray().ToList();
+        var accMap = accList.ToDictionary(a => a.GetProperty("code").GetString()!, a => a.GetProperty("name").GetString()!);
         Assert.Equal("Ziro racun KM", accMap["2000"]);
         Assert.Equal("Kupci u zemlji", accMap["2110"]);
         Assert.Equal("Dobavljaci u zemlji", accMap["4320"]);
@@ -742,12 +759,29 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         var limitedItems = await limitedResp.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(2, limitedItems.GetArrayLength());
 
-        // Fajl u listi je sada označen kao obrađen
+        // 5d. Provjera propagacije izmjene naziva konta iz Kontnog plana na otvorene bruto bilanse
+        var acc2110 = accList.First(a => a.GetProperty("code").GetString() == "2110");
+        var acc2110Id = acc2110.GetProperty("id").GetGuid();
+        var renameResp = await adminClient.PutAsJsonAsync($"/api/v1/tenants/{tenantId}/accounts/{acc2110Id}", new
+        {
+            code = "2110",
+            name = "Kupci u zemlji — azuriran naziv",
+            isSynthetic = acc2110.GetProperty("isSynthetic").GetBoolean(),
+            isActive = true
+        });
+        Assert.Equal(HttpStatusCode.OK, renameResp.StatusCode);
+
+        var tbAfterRename = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/bilans/trial-balance?tenantId={tenantId}&fiscalPeriodId={periodId}");
+        var line2110 = tbAfterRename.GetProperty("lines").EnumerateArray()
+            .First(l => l.GetProperty("accountCode").GetString() == "2110");
+        Assert.Equal("Kupci u zemlji — azuriran naziv", line2110.GetProperty("accountName").GetString());
+
+        // Fajl u listi je sada označen kao obrađen (garantovano iz worker-a!)
         var myFiles = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/chat-files?tenantId={tenantId}");
         var matched = myFiles.EnumerateArray().First(f => f.GetProperty("id").GetGuid() == fileId);
         Assert.Equal(JsonValueKind.String, matched.GetProperty("processedAt").ValueKind);
 
-        // 6. Provjera da /mcp izlaže svih 5 novih alata za fajlove i uvoz
+        // 6. Provjera da /mcp izlaže sve alate za fajlove, uvoz i provjeru statusa posla
         var mcpTokenResp = await adminClient.PostAsJsonAsync("/api/v1/mcp/tokens", new { name = "Token ChatFile Test" });
         Assert.Equal(HttpStatusCode.OK, mcpTokenResp.StatusCode);
         var plainToken = (await mcpTokenResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("plaintextToken").GetString()!;
@@ -760,6 +794,229 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         Assert.Contains("obrisi_ucitani_fajl", body);
         Assert.Contains("uvezi_ucitanu_karticu_konta", body);
         Assert.Contains("uvezi_ucitani_bruto_bilans", body);
+        Assert.Contains("status_uvoza", body);
+        Assert.Contains("lista_uvoza_poslova", body);
+    }
+
+    [Fact]
+    public async Task LargeLedgerImport_50000Rows_300Partners_Xlsx_AsyncJob_CompletesFastAndAccurately()
+    {
+        var adminPassword = await EnsureAdminPasswordReadyAsync();
+        using var adminClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+
+        var loginResp = await adminClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = "admin@biztools.ba",
+            password = adminPassword,
+            rememberMe = false
+        });
+        Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
+
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        var tenantResp = await adminClient.PostAsJsonAsync("/api/v1/tenants", new
+        {
+            code = $"PERF-{suffix}",
+            name = $"Benchmark 50K d.o.o. {suffix}",
+            taxIdJib = "42" + Random.Shared.Next(100_000_000, 999_999_999) + "22",
+            jurisdiction = "FBiH",
+            sizeCategory = "Medium",
+            isVatPayer = true,
+            currency = "BAM"
+        });
+        Assert.Equal(HttpStatusCode.Created, tenantResp.StatusCode);
+        var tenantId = (await tenantResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var periodResp = await adminClient.PostAsJsonAsync("/api/v1/bilans/periods", new
+        {
+            tenantId,
+            year = 2026,
+            month = 0
+        });
+        Assert.Equal(HttpStatusCode.Created, periodResp.StatusCode);
+        var periodId = (await periodResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        // Generiši realan 50.000-redni .xlsx fajl (300 partnera, 12 mjeseci + početno stanje, zaglavlje "Naziv" pored "Konto")
+        const int targetRows = 50_000;
+        const int partnerCount = 300;
+        var xlsxBytes = BuildLargeLedgerXlsx(targetRows, partnerCount);
+
+        var sw = Stopwatch.StartNew();
+        using var form = new MultipartFormDataContent();
+        form.Add(new StringContent(tenantId.ToString()), "tenantId");
+        form.Add(new StringContent(periodId.ToString()), "fiscalPeriodId");
+        form.Add(new StringContent("true"), "replaceExisting");
+        form.Add(new StringContent("true"), "includesOpeningBalance");
+        form.Add(new StringContent("15"), "waitSeconds");
+        var fileContent = new ByteArrayContent(xlsxBytes);
+        fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+        form.Add(fileContent, "file", "GlavnaKnjiga-50000.xlsx");
+
+        var resp = await adminClient.PostAsync("/api/v1/bilans/ledger/upload-async", form);
+        Assert.True(resp.StatusCode is HttpStatusCode.OK or HttpStatusCode.Accepted);
+        var jobJson = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        var jobId = jobJson.GetProperty("jobId").GetGuid();
+        var fileId = jobJson.GetProperty("fileId").GetGuid();
+
+        jobJson = await WaitForImportJobAsync(adminClient, jobId, jobJson, maxWaitSeconds: 60);
+        sw.Stop();
+
+        Assert.Equal("Completed", jobJson.GetProperty("status").GetString());
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(25),
+            $"50.000-redni XLSX uvoz je trajao {sw.Elapsed.TotalSeconds:F2}s (očekivano < 25s).");
+
+        var summary = jobJson.GetProperty("summary");
+        Assert.Equal(targetRows, summary.GetProperty("importedCount").GetInt32());
+        Assert.Equal(partnerCount, summary.GetProperty("matchedCorePartnersCount").GetInt32());
+        Assert.Equal(13, summary.GetProperty("generatedTrialBalancesCount").GetInt32());
+
+        // Provjeri kumulativni runningBalance i X-Total-Count na kontu 2110
+        var ledgerResp = await adminClient.GetAsync($"/api/v1/bilans/ledger?tenantId={tenantId}&fiscalPeriodId={periodId}&accountCode=2110&limit=5");
+        Assert.Equal(HttpStatusCode.OK, ledgerResp.StatusCode);
+        var totalFor2110 = int.Parse(ledgerResp.Headers.GetValues("X-Total-Count").First());
+        Assert.True(totalFor2110 > 10_000);
+        var sampleEntries = await ledgerResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(5, sampleEntries.GetArrayLength());
+        Assert.True(sampleEntries[0].GetProperty("runningBalance").GetDecimal() != 0m);
+
+        // Provjeri da je plain "Naziv" kolona pored "Konto" registrovala naziv konta u Kontni plan
+        var accounts = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/tenants/{tenantId}/accounts");
+        var accMap = accounts.EnumerateArray()
+            .ToDictionary(a => a.GetProperty("code").GetString()!, a => a.GetProperty("name").GetString()!);
+        Assert.Equal("Kupci u zemlji", accMap["2110"]);
+
+        // Provjeri da je processedAt ažuriran na učitanom fajlu
+        var myFiles = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/chat-files?tenantId={tenantId}");
+        var uploadedFile = myFiles.EnumerateArray().First(f => f.GetProperty("id").GetGuid() == fileId);
+        Assert.Equal(JsonValueKind.String, uploadedFile.GetProperty("processedAt").ValueKind);
+    }
+
+    private static async Task<JsonElement> WaitForImportJobAsync(
+        HttpClient client,
+        Guid jobId,
+        JsonElement initial,
+        int maxWaitSeconds = 30)
+    {
+        var current = initial;
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(maxWaitSeconds);
+        while (current.GetProperty("status").GetString() is "Queued" or "Running" && DateTimeOffset.UtcNow < deadline)
+        {
+            await Task.Delay(250);
+            current = await client.GetFromJsonAsync<JsonElement>($"/api/v1/bilans/import-jobs/{jobId}");
+        }
+        return current;
+    }
+
+    private static byte[] BuildLargeLedgerXlsx(int rowCount, int partnerCount)
+    {
+        using var ms = new MemoryStream();
+        using (var doc = SpreadsheetDocument.Create(ms, SpreadsheetDocumentType.Workbook))
+        {
+            var wbPart = doc.AddWorkbookPart();
+            wbPart.Workbook = new Workbook();
+            var wsPart = wbPart.AddNewPart<WorksheetPart>();
+
+            using (var writer = OpenXmlWriter.Create(wsPart))
+            {
+                writer.WriteStartElement(new Worksheet());
+                writer.WriteStartElement(new SheetData());
+
+                // Header (namjerno koristimo običan "Naziv" pored "Konto" za test detekcije!)
+                WriteStringRow(writer, 1, ["Konto", "Naziv", "Datum", "Sifra partnera", "Partner", "Opis", "Duguje", "Potrazuje"]);
+
+                // 2 reda početnog stanja (uravnoteženo)
+                WriteLedgerRow(writer, 2, "2000", "Ziro racun KM", "2026-01-01", "", "", "Pocetno stanje", "500000.00", "0.00");
+                WriteLedgerRow(writer, 3, "3000", "Osnovni kapital", "2026-01-01", "", "", "Pocetno stanje", "0.00", "500000.00");
+
+                // Ostatak redova u parovima (2110 Duguje / 6010 Potražuje) kroz svih 12 mjeseci i 300 partnera
+                var pairs = (rowCount - 2) / 2;
+                uint excelRow = 4;
+                for (var i = 0; i < pairs; i++)
+                {
+                    var month = (i % 12) + 1;
+                    var day = (i % 28) + 1;
+                    var dateStr = $"2026-{month:D2}-{day:D2}";
+                    var pIdx = (i % partnerCount) + 1;
+                    var pCode = $"P-{pIdx:D4}";
+                    var pName = $"Partner {pIdx:D4} d.o.o.";
+                    var amount = ((i % 90) + 10).ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+
+                    WriteLedgerRow(writer, excelRow++, "2110", "Kupci u zemlji", dateStr, pCode, pName, $"Faktura {i + 1}", amount, "0.00");
+                    WriteLedgerRow(writer, excelRow++, "6010", "Prihodi od prodaje", dateStr, "", "", $"Faktura {i + 1}", "0.00", amount);
+                }
+
+                writer.WriteEndElement(); // SheetData
+                writer.WriteEndElement(); // Worksheet
+            }
+
+            var sheets = wbPart.Workbook.AppendChild(new Sheets());
+            sheets.Append(new Sheet
+            {
+                Id = wbPart.GetIdOfPart(wsPart),
+                SheetId = 1,
+                Name = "GlavnaKnjiga"
+            });
+            wbPart.Workbook.Save();
+        }
+        return ms.ToArray();
+    }
+
+    private static void WriteStringRow(OpenXmlWriter writer, uint rowIndex, string[] values)
+    {
+        writer.WriteStartElement(new Row { RowIndex = rowIndex });
+        for (var c = 0; c < values.Length; c++)
+        {
+            var cellRef = $"{(char)('A' + c)}{rowIndex}";
+            writer.WriteStartElement(new Cell { CellReference = cellRef, DataType = CellValues.InlineString });
+            writer.WriteStartElement(new InlineString());
+            writer.WriteElement(new Text(values[c]));
+            writer.WriteEndElement();
+            writer.WriteEndElement();
+        }
+        writer.WriteEndElement();
+    }
+
+    private static void WriteLedgerRow(
+        OpenXmlWriter writer,
+        uint rowIndex,
+        string konto,
+        string naziv,
+        string datum,
+        string pCode,
+        string pName,
+        string opis,
+        string duguje,
+        string potrazuje)
+    {
+        writer.WriteStartElement(new Row { RowIndex = rowIndex });
+        WriteInlineCell(writer, $"A{rowIndex}", konto);
+        WriteInlineCell(writer, $"B{rowIndex}", naziv);
+        WriteInlineCell(writer, $"C{rowIndex}", datum);
+        if (pCode.Length > 0) WriteInlineCell(writer, $"D{rowIndex}", pCode);
+        if (pName.Length > 0) WriteInlineCell(writer, $"E{rowIndex}", pName);
+        WriteInlineCell(writer, $"F{rowIndex}", opis);
+        WriteNumericCell(writer, $"G{rowIndex}", duguje);
+        WriteNumericCell(writer, $"H{rowIndex}", potrazuje);
+        writer.WriteEndElement();
+    }
+
+    private static void WriteInlineCell(OpenXmlWriter writer, string cellRef, string text)
+    {
+        writer.WriteStartElement(new Cell { CellReference = cellRef, DataType = CellValues.InlineString });
+        writer.WriteStartElement(new InlineString());
+        writer.WriteElement(new Text(text));
+        writer.WriteEndElement();
+        writer.WriteEndElement();
+    }
+
+    private static void WriteNumericCell(OpenXmlWriter writer, string cellRef, string num)
+    {
+        writer.WriteStartElement(new Cell { CellReference = cellRef });
+        writer.WriteElement(new CellValue(num));
+        writer.WriteEndElement();
     }
 
     private async Task<string> EnsureAdminPasswordReadyAsync()

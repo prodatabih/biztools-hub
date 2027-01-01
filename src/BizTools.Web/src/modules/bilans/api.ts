@@ -62,7 +62,7 @@ export function fileToBase64(file: File): Promise<string> {
   });
 }
 
-const BILANS_ROUTE_RE = /^\/api\/v1\/(periods|policies|trial-balance|mappings|reports|ledger|import-templates|analytics|management|budgets|controlling)(?=\/|$|\?)/;
+const BILANS_ROUTE_RE = /^\/api\/v1\/(periods|policies|trial-balance|mappings|reports|ledger|import-templates|import-jobs|analytics|management|budgets|controlling)(?=\/|$|\?)/;
 
 export function bilansUrl(path: string): string {
   return path.replace(BILANS_ROUTE_RE, '/api/v1/bilans/$1');
@@ -454,6 +454,25 @@ export interface LedgerImportSummary {
   generatedTrialBalancesCount?: number;
   generatedTrialBalancePeriods?: string[] | null;
   matchedCorePartnersCount?: number;
+}
+
+export interface ImportJobStatus {
+  jobId: string;
+  tenantId: string;
+  fiscalPeriodId: string;
+  fileId: string;
+  fileName: string;
+  jobType: 'Ledger' | 'TrialBalance' | string;
+  status: 'Queued' | 'Running' | 'Completed' | 'Failed' | string;
+  stage: string;
+  progressPct: number;
+  totalRows: number;
+  processedRows: number;
+  summary?: LedgerImportSummary | Record<string, unknown> | null;
+  errorMessage?: string | null;
+  createdAt: string;
+  startedAt?: string | null;
+  completedAt?: string | null;
 }
 
 export interface BulkCreatePeriodsResult {

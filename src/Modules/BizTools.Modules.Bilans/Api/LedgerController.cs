@@ -14,7 +14,10 @@ namespace BizTools.Modules.Bilans.Api;
 [ApiController]
 [RequiresModule(BilansPermissions.ModuleKey)]
 [Route("api/v1/bilans/ledger")]
-public sealed class LedgerController(LedgerService ledger, IPlatformFileInbox fileInbox) : ControllerBase
+public sealed class LedgerController(
+    LedgerService ledger,
+    IPlatformFileInbox fileInbox,
+    BilansImportJobService importJobs) : ControllerBase
 {
     [HttpGet]
     [HasAnyPermission(BilansPermissions.ImportsAssignedRead, BilansPermissions.ImportsAllRead)]
@@ -70,7 +73,7 @@ public sealed class LedgerController(LedgerService ledger, IPlatformFileInbox fi
     [HttpPost("upload")]
     [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
     [NoMcp("Učitavanje binarnih XLSX/CSV fajlova kartica vrši se kroz aplikaciju; za strukturirani unos postoji alat uvezi_karticu_konta.")]
-    [RequestSizeLimit(30 * 1024 * 1024)]
+    [RequestSizeLimit(105 * 1024 * 1024)]
     public async Task<ActionResult<LedgerImportSummaryDto>> UploadFile(
         [FromForm] Guid tenantId,
         [FromForm] Guid fiscalPeriodId,
@@ -85,6 +88,32 @@ public sealed class LedgerController(LedgerService ledger, IPlatformFileInbox fi
         await using var stream = file.OpenReadStream();
         var summary = await ledger.ImportFromFileAsync(tenantId, fiscalPeriodId, stream, file.FileName, replaceExisting, includesOpeningBalance, ct);
         return Created(string.Empty, summary);
+    }
+
+    [HttpPost("upload-async")]
+    [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
+    [NoMcp("Binarni multipart upload iz web aplikacije; chat koristi kreiraj_link_za_ucitavanje_fajla, uvezi_ucitanu_karticu_konta i status_uvoza.")]
+    [RequestSizeLimit(105 * 1024 * 1024)]
+    public async Task<ActionResult<ImportJobStatusDto>> UploadFileAsync(
+        [FromForm] Guid tenantId,
+        [FromForm] Guid fiscalPeriodId,
+        [FromForm] IFormFile file,
+        [FromForm] bool replaceExisting = true,
+        [FromForm] bool includesOpeningBalance = false,
+        [FromForm] int waitSeconds = 2,
+        CancellationToken ct = default)
+    {
+        if (file is null || file.Length == 0)
+            throw DomainException.Validation("EMPTY_UPLOAD", "Odaberite XLSX ili CSV fajl kartice konta.");
+
+        await using var stream = file.OpenReadStream();
+        var saved = await fileInbox.SaveFileAsync(tenantId, null, file.FileName, file.ContentType, stream, ct);
+        var job = await importJobs.EnqueueUploadedLedgerImportAsync(
+            tenantId, fiscalPeriodId, saved.Id, replaceExisting, includesOpeningBalance, waitSeconds, ct);
+
+        return job.Status is "Queued" or "Running"
+            ? Accepted(job)
+            : Ok(job);
     }
 
     public sealed record UploadLedgerBase64Request(
@@ -129,19 +158,26 @@ public sealed class LedgerController(LedgerService ledger, IPlatformFileInbox fi
         Guid FiscalPeriodId,
         Guid FileId,
         bool ReplaceExisting = true,
-        bool IncludesOpeningBalance = false);
+        bool IncludesOpeningBalance = false,
+        int WaitSeconds = 12);
 
     [HttpPost("import-uploaded")]
     [HasAnyPermission(BilansPermissions.ImportsAssignedWrite, BilansPermissions.ImportsAllWrite)]
-    public async Task<ActionResult<LedgerImportSummaryDto>> ImportFromUploadedFile(
+    public async Task<ActionResult<ImportJobStatusDto>> ImportFromUploadedFile(
         [FromBody] ImportUploadedLedgerRequest request,
         CancellationToken ct = default)
     {
-        var file = await fileInbox.OpenReadAsync(request.FileId, request.TenantId, ct);
-        await using var stream = new MemoryStream(file.Content, writable: false);
-        var summary = await ledger.ImportFromFileAsync(
-            request.TenantId, request.FiscalPeriodId, stream, file.Info.FileName, request.ReplaceExisting, request.IncludesOpeningBalance, ct);
-        await fileInbox.MarkProcessedAsync(request.FileId, $"Uvezena kartica konta ({summary.ImportedCount} stavki, {summary.DistinctAccounts} konta).", ct);
-        return Created(string.Empty, summary);
+        var job = await importJobs.EnqueueUploadedLedgerImportAsync(
+            request.TenantId,
+            request.FiscalPeriodId,
+            request.FileId,
+            request.ReplaceExisting,
+            request.IncludesOpeningBalance,
+            request.WaitSeconds,
+            ct);
+
+        return job.Status is "Queued" or "Running"
+            ? Accepted(job)
+            : Ok(job);
     }
 }
