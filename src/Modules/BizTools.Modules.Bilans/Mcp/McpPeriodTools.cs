@@ -70,4 +70,16 @@ public sealed class McpPeriodTools(IMcpToolRunner runner, FiscalPeriodService pe
         CancellationToken ct = default) =>
         runner.RunAsync("otkljucaj_period", new { periodId, obrazlozenje },
             () => periods.UnlockAsync(periodId, obrazlozenje, ct), ct);
+
+    [McpMirrors(typeof(FiscalPeriodsController), nameof(FiscalPeriodsController.Delete))]
+    [HasPermission(BilansPermissions.PeriodsAssignedLock)]
+    [McpServerTool(Name = "obrisi_period", ReadOnly = false, Destructive = true, Title = "Obriši fiskalni period")]
+    [Description("Briše otvoren fiskalni period. Prazan period se briše odmah; ako period već sadrži uvezena knjiženja ili bruto bilans, potrebno je prinudno=true i obrazlozenje (min. 5 znakova). Zaključani periodi i periodi sa finalizovanim izvještajima se ne mogu obrisati. UVIJEK traži izričitu potvrdu korisnika prije brisanja.")]
+    public Task<string> ObrisiPeriod(
+        [Description("Id fiskalnog perioda (GUID).")] Guid periodId,
+        [Description("Ako je true, briše period zajedno sa uvezenim podacima (obavezno obrazloženje).")] bool prinudno = false,
+        [Description("Obrazloženje brisanja (obavezno min. 5 znakova kada period sadrži podatke).")] string? obrazlozenje = null,
+        CancellationToken ct = default) =>
+        runner.RunAsync("obrisi_period", new { periodId, prinudno, obrazlozenje },
+            () => periods.DeleteAsync(periodId, prinudno, obrazlozenje, ct), ct);
 }

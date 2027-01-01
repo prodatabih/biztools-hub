@@ -196,4 +196,6 @@ Svaki dalji razvoj postojećih i novih modula u **BizTools OS** projektuje se un
 3. **Nula N+1 upita:** rješavanje partnera, konta i šifarnika vršiti skupno (`ResolveBatchAsync`, `EnsureAccountsExistAsync`) — 1 `SELECT` + in-memory match + 1 bulk upis + 1 sumarni audit.
 4. **Hibridni asinhroni poslovi za operacije duže od nekoliko sekundi:** svaka masovna operacija ide kroz `ImportJob` / `BackgroundService` sa `BackgroundExecutionContext` (puni PostgreSQL RLS i prava pokretača nezavisno od HTTP/MCP timeout-a), idempotentnim spajanjem na aktivan posao, hibridnim čekanjem (`≤ 12s`) i status pollingom (`status_uvoza`, `lista_uvoza_poslova`).
 5. **100% Chat-First paritet:** svaka nova akcija u web aplikaciji ima jednakopravnu podršku kroz ugrađeni AI asistent i vanjske MCP klijente (Gemini, ChatGPT, Claude) sa identičnim pravima korisnika.
+6. **Desktop ergonomija za masovni unos podataka:** svi ekrani i dijalogi podržavaju brz unos bez miša putem globalnog `useDesktopEnterNavigation()` (`Enter` prelazi na sljedeće polje i automatski selektuje sadržaj, `Shift+Enter` vraća na prethodno polje, `Ctrl+Enter` odmah izvršava primarno snimanje; pomoćna ikona-dugmad poput kalendara na `DateInput` imaju `tabIndex={-1}`).
+
 

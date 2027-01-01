@@ -95,6 +95,8 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [lockTarget, setLockTarget] = useState<FiscalPeriodItem | null>(null);
   const [unlockTarget, setUnlockTarget] = useState<FiscalPeriodItem | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<FiscalPeriodItem | null>(null);
+  const [forceDeleteTarget, setForceDeleteTarget] = useState<{ period: FiscalPeriodItem; message: string } | null>(null);
 
   useEffect(() => {
     setNotice(null);
@@ -183,6 +185,42 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
     },
   });
 
+  const deleteMutation = useMutation({
+    mutationFn: ({ period, force, reason }: { period: FiscalPeriodItem; force: boolean; reason?: string }) => {
+      const qs = new URLSearchParams();
+      if (force) qs.set('force', 'true');
+      if (reason) qs.set('reason', reason);
+      const suffix = qs.toString() ? `?${qs.toString()}` : '';
+      return apiFetch<{ label: string; deletedLedgerEntries: number; deletedTrialBalanceImports: number }>(
+        `/api/v1/bilans/periods/${period.id}${suffix}`,
+        { method: 'DELETE' },
+      );
+    },
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['periods', tenantId] });
+      qc.invalidateQueries({ queryKey: ['ledger-entries'] });
+      qc.invalidateQueries({ queryKey: ['trial-balance'] });
+      qc.invalidateQueries({ queryKey: ['statement'] });
+      qc.invalidateQueries({ queryKey: ['snapshots'] });
+      setDeleteTarget(null);
+      setForceDeleteTarget(null);
+      const extras =
+        res.deletedLedgerEntries > 0 || res.deletedTrialBalanceImports > 0
+          ? ` (uklonjeno ${res.deletedLedgerEntries.toLocaleString('bs-BA')} knjiženja i ${res.deletedTrialBalanceImports} bruto bilansa)`
+          : '';
+      setNotice({ tone: 'good', text: `✓ Fiskalni period „${res.label}“ je obrisan${extras}.` });
+    },
+    onError: (err, vars) => {
+      setDeleteTarget(null);
+      if (err instanceof ApiError && err.code === 'PERIOD_HAS_DATA' && !vars.force) {
+        setForceDeleteTarget({ period: vars.period, message: err.message });
+        return;
+      }
+      setForceDeleteTarget(null);
+      setNotice({ tone: 'bad', text: err instanceof ApiError ? err.message : 'Brisanje perioda nije uspjelo.' });
+    },
+  });
+
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -264,16 +302,23 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
                   <Td className="tabular text-xs text-ink-soft">{formatDateTime(p.lockedAt)}</Td>
                   {(canLock || canUnlock) && (
                     <Td numeric>
-                      {p.status === 'Open' && canLock && (
-                        <Button variant="secondary" onClick={() => setLockTarget(p)}>
-                          Zaključaj
-                        </Button>
-                      )}
-                      {p.status === 'Locked' && canUnlock && (
-                        <Button variant="ghost" onClick={() => setUnlockTarget(p)}>
-                          Otključaj
-                        </Button>
-                      )}
+                      <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                        {p.status === 'Open' && canLock && (
+                          <>
+                            <Button variant="secondary" onClick={() => setLockTarget(p)}>
+                              Zaključaj
+                            </Button>
+                            <Button variant="ghost" onClick={() => setDeleteTarget(p)}>
+                              Obriši
+                            </Button>
+                          </>
+                        )}
+                        {p.status === 'Locked' && canUnlock && (
+                          <Button variant="ghost" onClick={() => setUnlockTarget(p)}>
+                            Otključaj
+                          </Button>
+                        )}
+                      </div>
                     </Td>
                   )}
                 </Tr>
@@ -390,6 +435,29 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
         busy={unlockMutation.isPending}
         onCancel={() => setUnlockTarget(null)}
         onConfirm={(reason) => unlockTarget && unlockMutation.mutate({ id: unlockTarget.id, reason })}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Brisanje fiskalnog perioda"
+        message={`Da li ste sigurni da želite trajno obrisati fiskalni period „${deleteTarget?.label}“?`}
+        confirmLabel="Obriši period"
+        busy={deleteMutation.isPending}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => deleteTarget && deleteMutation.mutate({ period: deleteTarget, force: false })}
+      />
+
+      <ReasonDialog
+        open={Boolean(forceDeleteTarget)}
+        title="Potvrda brisanja perioda sa podacima"
+        message={forceDeleteTarget?.message ?? ''}
+        confirmLabel="Obriši period i sve podatke"
+        busy={deleteMutation.isPending}
+        onCancel={() => setForceDeleteTarget(null)}
+        onConfirm={(reason) =>
+          forceDeleteTarget &&
+          deleteMutation.mutate({ period: forceDeleteTarget.period, force: true, reason })
+        }
       />
     </>
   );

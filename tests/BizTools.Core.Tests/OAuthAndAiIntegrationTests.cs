@@ -1157,6 +1157,92 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         Assert.Equal("RS_BS_2025", stmtAfterChange.GetProperty("schemaCode").GetString());
     }
 
+    [Fact]
+    public async Task FiscalPeriodDelete_EmptyLockedWithDataAndMcp_WorksSafely()
+    {
+        var adminPassword = await EnsureAdminPasswordReadyAsync();
+        using var adminClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+
+        var loginResp = await adminClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = "admin@biztools.ba",
+            password = adminPassword,
+            rememberMe = false
+        });
+        Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
+
+        var suffix = Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
+        var tResp = await adminClient.PostAsJsonAsync("/api/v1/tenants", new
+        {
+            code = $"DEL{suffix}",
+            name = $"Delete Period Firma {suffix} d.o.o.",
+            taxIdJib = "42" + Random.Shared.Next(100_000_000, 999_999_999) + "44",
+            jurisdiction = "FBiH",
+            sizeCategory = "Small",
+            isVatPayer = true,
+            currency = "BAM"
+        });
+        Assert.Equal(HttpStatusCode.Created, tResp.StatusCode);
+        var tenantId = (await tResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        // 1. Prazan otvoren period -> briše se odmah bez force
+        var pEmptyResp = await adminClient.PostAsJsonAsync("/api/v1/bilans/periods", new { tenantId, year = 2027, month = 1 });
+        Assert.Equal(HttpStatusCode.Created, pEmptyResp.StatusCode);
+        var pEmptyId = (await pEmptyResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var delEmptyResp = await adminClient.DeleteAsync($"/api/v1/bilans/periods/{pEmptyId}");
+        Assert.Equal(HttpStatusCode.OK, delEmptyResp.StatusCode);
+
+        // 2. Zaključan period -> brisanje blokirano (412 PreconditionFailed)
+        var pLockedResp = await adminClient.PostAsJsonAsync("/api/v1/bilans/periods", new { tenantId, year = 2027, month = 2 });
+        var pLockedId = (await pLockedResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.OK, (await adminClient.PostAsync($"/api/v1/bilans/periods/{pLockedId}/lock", null)).StatusCode);
+
+        var delLockedResp = await adminClient.DeleteAsync($"/api/v1/bilans/periods/{pLockedId}");
+        Assert.Equal(HttpStatusCode.PreconditionFailed, delLockedResp.StatusCode);
+
+        // 3. Otvoren period sa podacima -> bez force vraća 409 Conflict, bez razloga 400, sa force+razlog 200 OK
+        var pDataResp = await adminClient.PostAsJsonAsync("/api/v1/bilans/periods", new { tenantId, year = 2027, month = 3 });
+        var pDataId = (await pDataResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var tbResp = await adminClient.PostAsJsonAsync("/api/v1/bilans/trial-balance/rows", new
+        {
+            tenantId,
+            fiscalPeriodId = pDataId,
+            fileName = "tb_del.json",
+            importMode = "Cumulative",
+            rows = new[]
+            {
+                new { accountCode = "2000", accountName = "Blagajna", openDebit = 0m, openCredit = 0m, periodDebit = 500m, periodCredit = 0m, closeDebit = 500m, closeCredit = 0m },
+                new { accountCode = "3000", accountName = "Kapital", openDebit = 0m, openCredit = 0m, periodDebit = 0m, periodCredit = 500m, closeDebit = 0m, closeCredit = 500m }
+            }
+        });
+        Assert.Equal(HttpStatusCode.Created, tbResp.StatusCode);
+
+        var delWithoutForce = await adminClient.DeleteAsync($"/api/v1/bilans/periods/{pDataId}");
+        Assert.Equal(HttpStatusCode.Conflict, delWithoutForce.StatusCode);
+
+        var delWithoutReason = await adminClient.DeleteAsync($"/api/v1/bilans/periods/{pDataId}?force=true");
+        Assert.Equal(HttpStatusCode.BadRequest, delWithoutReason.StatusCode);
+
+        var delForce = await adminClient.DeleteAsync($"/api/v1/bilans/periods/{pDataId}?force=true&reason=Pogresno+otvoren+period");
+        Assert.Equal(HttpStatusCode.OK, delForce.StatusCode);
+        var delForceJson = await delForce.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, delForceJson.GetProperty("deletedTrialBalanceImports").GetInt32());
+
+        // 4. Provjera da /mcp izlaže alat obrisi_period
+        var mcpTokenResp = await adminClient.PostAsJsonAsync("/api/v1/mcp/tokens", new { name = "Token DeletePeriod Test" });
+        var plainToken = (await mcpTokenResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("plaintextToken").GetString()!;
+        var mcpList = await SendMcpListToolsAsync(adminClient, plainToken);
+        Assert.Equal(HttpStatusCode.OK, mcpList.StatusCode);
+        var body = await mcpList.Content.ReadAsStringAsync();
+        Assert.Contains("obrisi_period", body);
+    }
+
     private async Task<string> EnsureAdminPasswordReadyAsync()
     {
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions

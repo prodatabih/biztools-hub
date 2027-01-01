@@ -33,6 +33,7 @@ import {
 } from './core/pages/AuditAndMcpPages';
 import { AiAssistantPage } from './core/pages/AiAssistantPage';
 import { AiSettingsPage } from './core/pages/AiSettingsPage';
+import { useDesktopEnterNavigation } from './core/lib/keyboard';
 import { registeredModules } from './modules';
 
 const queryClient = new QueryClient({
@@ -90,6 +91,7 @@ function PasswordChangeGuard({ children }: { children: ReactNode }) {
 }
 
 export function App() {
+  useDesktopEnterNavigation();
   const publicModuleRoutes = registeredModules.flatMap((m) => m.publicRoutes ?? []);
   const workspaceModuleRoutes = registeredModules.flatMap((m) => m.routes);
 

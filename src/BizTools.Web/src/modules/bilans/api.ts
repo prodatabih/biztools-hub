@@ -481,6 +481,15 @@ export interface BulkCreatePeriodsResult {
   createdPeriods: FiscalPeriodItem[];
 }
 
+export interface DeleteFiscalPeriodResult {
+  id: string;
+  tenantId: string;
+  label: string;
+  deletedTrialBalanceImports: number;
+  deletedLedgerEntries: number;
+  deletedSnapshots: number;
+}
+
 export interface AgingPartnerRow {
   partnerName: string;
   bucket0To30: number;

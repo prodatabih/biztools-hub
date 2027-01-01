@@ -47,7 +47,7 @@ export function LoginPage() {
           </p>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4 px-5 py-5">
+        <form onSubmit={handleSubmit} data-enter-submit="true" className="space-y-4 px-5 py-5">
           {sessionExpired && (
             <Notice tone="warn">Sesija je istekla. Prijavite se ponovo da nastavite rad.</Notice>
           )}
@@ -114,7 +114,7 @@ export function LoginPage() {
                 required
                 autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
               />
-              <Button variant="secondary" onClick={() => setShowPassword((v) => !v)}>
+              <Button tabIndex={-1} variant="secondary" onClick={() => setShowPassword((v) => !v)}>
                 {showPassword ? 'Sakrij' : 'Prikaži'}
               </Button>
             </div>

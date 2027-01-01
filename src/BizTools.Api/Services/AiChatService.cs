@@ -111,7 +111,7 @@ public sealed class AiChatService(
         "moji_ucitani_fajlovi", "kreiraj_link_za_ucitavanje_fajla",
         "lista_partnera", "kreiraj_partnera", "detalji_partnera",
         "kontni_plan", "pretraga", "komandna_tabla",
-        "lista_perioda", "otvori_period", "zatvori_period",
+        "periodi", "kreiraj_period", "kreiraj_periode_masovno", "zakljucaj_period", "otkljucaj_period", "obrisi_period",
         "kartica_konta", "uvezi_ucitanu_karticu_konta", "uvezi_karticu_konta",
         "bruto_bilans", "uvezi_ucitani_bruto_bilans", "uvezi_bruto_bilans",
         "status_uvoza", "lista_uvoza_poslova",

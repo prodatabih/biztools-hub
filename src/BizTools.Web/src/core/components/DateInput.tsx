@@ -259,6 +259,7 @@ export function DateInput({
       />
       <button
         type="button"
+        tabIndex={-1}
         disabled={disabled}
         onClick={() => setOpen((prev) => !prev)}
         aria-label="Otvori kalendar"

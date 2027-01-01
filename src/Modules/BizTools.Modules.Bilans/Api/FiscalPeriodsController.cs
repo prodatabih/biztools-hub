@@ -59,4 +59,15 @@ public sealed class FiscalPeriodsController(FiscalPeriodService periods) : Contr
     {
         return Ok(await periods.UnlockAsync(id, request.Reason, ct));
     }
+
+    [HttpDelete("{id:guid}")]
+    [HasPermission(BilansPermissions.PeriodsAssignedLock)]
+    public async Task<ActionResult<DeleteFiscalPeriodResultDto>> Delete(
+        Guid id,
+        [FromQuery] bool force = false,
+        [FromQuery] string? reason = null,
+        CancellationToken ct = default)
+    {
+        return Ok(await periods.DeleteAsync(id, force, reason, ct));
+    }
 }
