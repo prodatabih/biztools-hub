@@ -31,9 +31,16 @@ public sealed class Phase2Exporter : IPhase2Exporter
         QuestPDF.Settings.License = LicenseType.Community;
     }
 
+    private static string ResolveAgency(Jurisdiction jurisdiction) => jurisdiction switch
+    {
+        Jurisdiction.RS => "APIF",
+        Jurisdiction.BrckoDistrikt => "DFBD",
+        _ => "FIA"
+    };
+
     public byte[] ExportAgencyXml(FinancialStatementResult statement, string statusLabel)
     {
-        var agency = statement.Jurisdiction == Jurisdiction.RS ? "APIF" : "FIA";
+        var agency = ResolveAgency(statement.Jurisdiction);
         var doc = new XDocument(
             new XDeclaration("1.0", "utf-8", "yes"),
             new XElement("FinansijskiIzvjestaj",
@@ -66,7 +73,7 @@ public sealed class Phase2Exporter : IPhase2Exporter
 
     public byte[] ExportAgencyJson(FinancialStatementResult statement, string statusLabel)
     {
-        var agency = statement.Jurisdiction == Jurisdiction.RS ? "APIF" : "FIA";
+        var agency = ResolveAgency(statement.Jurisdiction);
         var payload = new
         {
             agencija = agency,

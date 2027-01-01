@@ -1019,6 +1019,144 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         writer.WriteEndElement();
     }
 
+    [Fact]
+    public async Task JurisdictionSchemas_PeriodsIsolation_AndChartTemplates_WorkForAllBihJurisdictions()
+    {
+        var adminPassword = await EnsureAdminPasswordReadyAsync();
+        using var adminClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+
+        var loginResp = await adminClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = "admin@biztools.ba",
+            password = adminPassword,
+            rememberMe = false
+        });
+        Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
+
+        // 1. Provjera da RS šablon kontnog okvira ima autentična RS/APIF konta klase 2 (201 Kupci, 240 Blagajna)
+        var rsTemplates = await adminClient.GetFromJsonAsync<JsonElement>("/api/v1/regulatory/chart-templates?jurisdiction=RS");
+        var rsTplMap = rsTemplates.EnumerateArray()
+            .ToDictionary(t => t.GetProperty("accountCode").GetString()!, t => t.GetProperty("name").GetString()!);
+        Assert.Contains("kupaca", rsTplMap["201"], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Blagajna", rsTplMap["240"], StringComparison.OrdinalIgnoreCase);
+        Assert.False(rsTplMap.ContainsKey("200"));
+
+        var fbihTemplates = await adminClient.GetFromJsonAsync<JsonElement>("/api/v1/regulatory/chart-templates?jurisdiction=FBiH");
+        var fbihTplMap = fbihTemplates.EnumerateArray()
+            .ToDictionary(t => t.GetProperty("accountCode").GetString()!, t => t.GetProperty("name").GetString()!);
+        Assert.Contains("Blagajna", fbihTplMap["200"], StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("kupaca", fbihTplMap["211"], StringComparison.OrdinalIgnoreCase);
+
+        // 2. Kreiraj 3 firme (FBiH, RS, Brčko distrikt) i provjeri izolaciju perioda i zakonskih obrazaca
+        var suffix = Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
+        var cases = new (string Jurisdiction, string ExpectedSchema, string ExpectedAgency, string CashAccount)[]
+        {
+            ("FBiH", "FBIH_BS_2025", "FIA", "2000"),
+            ("RS", "RS_BS_2025", "APIF", "2410"),
+            ("BrckoDistrikt", "BD_BS_2025", "DFBD", "2000")
+        };
+
+        var createdTenants = new List<(Guid TenantId, Guid PeriodId, string Jurisdiction)>();
+
+        foreach (var (jur, expectedSchema, expectedAgency, cashAcc) in cases)
+        {
+            var tResp = await adminClient.PostAsJsonAsync("/api/v1/tenants", new
+            {
+                code = $"J{jur[..2].ToUpperInvariant()}{suffix}",
+                name = $"Test {jur} d.o.o. {suffix}",
+                taxIdJib = "42" + Random.Shared.Next(100_000_000, 999_999_999) + "33",
+                jurisdiction = jur,
+                sizeCategory = "Small",
+                isVatPayer = true,
+                currency = "BAM"
+            });
+            Assert.Equal(HttpStatusCode.Created, tResp.StatusCode);
+            var tid = (await tResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+            // Nova firma inicijalno ima 0 perioda (stroga izolacija — ne dijeli periode drugih firmi!)
+            var initialPeriods = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/bilans/periods?tenantId={tid}");
+            Assert.Equal(0, initialPeriods.GetArrayLength());
+
+            var pResp = await adminClient.PostAsJsonAsync("/api/v1/bilans/periods", new
+            {
+                tenantId = tid,
+                year = 2026,
+                month = 0
+            });
+            Assert.Equal(HttpStatusCode.Created, pResp.StatusCode);
+            var pid = (await pResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+            createdTenants.Add((tid, pid, jur));
+
+            // Uvezi uravnotežen bruto bilans za tu firmu
+            var tbResp = await adminClient.PostAsJsonAsync("/api/v1/bilans/trial-balance/rows", new
+            {
+                tenantId = tid,
+                fiscalPeriodId = pid,
+                fileName = $"tb_{jur}.json",
+                importMode = "Cumulative",
+                rows = new[]
+                {
+                    new { accountCode = cashAcc, accountName = "Gotovina", openDebit = 0m, openCredit = 0m, periodDebit = 1000m, periodCredit = 0m, closeDebit = 1000m, closeCredit = 0m },
+                    new { accountCode = "3000", accountName = "Osnovni kapital", openDebit = 0m, openCredit = 0m, periodDebit = 0m, periodCredit = 1000m, closeDebit = 0m, closeCredit = 1000m }
+                }
+            });
+            Assert.Equal(HttpStatusCode.Created, tbResp.StatusCode);
+
+            // Izračunaj Bilans stanja i provjeri da je šema tačno za datu jurisdikciju
+            var stmt = await adminClient.GetFromJsonAsync<JsonElement>(
+                $"/api/v1/bilans/reports/statement?tenantId={tid}&fiscalPeriodId={pid}&statementType=BalanceSheet");
+            Assert.Equal(expectedSchema, stmt.GetProperty("schemaCode").GetString());
+            Assert.True(stmt.GetProperty("isStatementBalanced").GetBoolean());
+
+            // Sačuvaj nacrt i provjeri agencijski XML atribut
+            var snapResp = await adminClient.PostAsJsonAsync("/api/v1/bilans/reports/snapshots", new
+            {
+                tenantId = tid,
+                fiscalPeriodId = pid,
+                statementType = "BalanceSheet"
+            });
+            Assert.Equal(HttpStatusCode.Created, snapResp.StatusCode);
+            var snapId = (await snapResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+            var xml = await adminClient.GetStringAsync($"/api/v1/bilans/reports/snapshots/{snapId}/export/xml");
+            Assert.Contains($"agencija=\"{expectedAgency}\"", xml);
+            Assert.Contains($"sema=\"{expectedSchema}\"", xml);
+        }
+
+        // 3. Svaka firma vidi isključivo svoj 1 period (ne periode druge dvije firme)
+        foreach (var (tid, pid, _) in createdTenants)
+        {
+            var list = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/bilans/periods?tenantId={tid}");
+            Assert.Equal(1, list.GetArrayLength());
+            Assert.Equal(pid, list[0].GetProperty("id").GetGuid());
+        }
+
+        // 4. Promjena jurisdikcije postojeće firme (FBiH -> RS) odmah mijenja zakonsku AOP šemu
+        var fbihTenant = createdTenants[0];
+        var detail = await adminClient.GetFromJsonAsync<JsonElement>($"/api/v1/tenants/{fbihTenant.TenantId}");
+        var updResp = await adminClient.PutAsJsonAsync($"/api/v1/tenants/{fbihTenant.TenantId}", new
+        {
+            code = detail.GetProperty("code").GetString(),
+            name = detail.GetProperty("name").GetString(),
+            taxIdJib = detail.GetProperty("taxIdJib").GetString(),
+            jurisdiction = "RS",
+            sizeCategory = "Small",
+            isVatPayer = true,
+            currency = "BAM",
+            isVip = false,
+            isActive = true
+        });
+        Assert.Equal(HttpStatusCode.OK, updResp.StatusCode);
+
+        var stmtAfterChange = await adminClient.GetFromJsonAsync<JsonElement>(
+            $"/api/v1/bilans/reports/statement?tenantId={fbihTenant.TenantId}&fiscalPeriodId={fbihTenant.PeriodId}&statementType=BalanceSheet");
+        Assert.Equal("RS_BS_2025", stmtAfterChange.GetProperty("schemaCode").GetString());
+    }
+
     private async Task<string> EnsureAdminPasswordReadyAsync()
     {
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions

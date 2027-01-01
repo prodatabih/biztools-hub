@@ -163,7 +163,12 @@ export function Layout({ children }: { children: ReactNode }) {
             className="mt-2.5 block rounded border border-rule bg-surface-2 px-2.5 py-1.5 text-xs hover:bg-accent-wash"
             title="Promijeni aktivnu firmu na glavnom ekranu"
           >
-            <span className="block text-[10px] font-semibold uppercase tracking-wider text-ink-faint">Aktivna firma</span>
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-ink-faint">Aktivna firma</span>
+              <span className="font-mono text-[10px] font-semibold text-accent">
+                {activeTenant.jurisdiction === 'BrckoDistrikt' ? 'Brčko' : activeTenant.jurisdiction}
+              </span>
+            </div>
             <span className="block truncate font-medium text-ink">{activeTenant.name}</span>
           </Link>
         )}

@@ -54,6 +54,12 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
   const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
 
+  useEffect(() => {
+    setPeriodId('');
+    setNotice(null);
+    setActiveJobId(null);
+  }, [tenantId]);
+
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
     enabled: Boolean(tenantId),
@@ -63,16 +69,18 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
   useEffect(() => {
     if (periodsQuery.data && periodsQuery.data.length > 0) {
       if (!periodsQuery.data.some((p) => p.id === periodId)) setPeriodId(periodsQuery.data[0].id);
-    } else {
+    } else if (periodsQuery.isFetched) {
       setPeriodId('');
     }
-  }, [periodsQuery.data, periodId]);
+  }, [periodsQuery.data, periodsQuery.isFetched, periodId]);
+
+  const validPeriodId = periodsQuery.data?.some((p) => p.id === periodId) ? periodId : '';
 
   const entriesQuery = useQuery({
-    queryKey: ['ledger-entries', tenantId, periodId, accountCode, partner, dateFrom, dateTo, limit],
-    enabled: Boolean(tenantId && periodId && tab === 'entries'),
+    queryKey: ['ledger-entries', tenantId, validPeriodId, accountCode, partner, dateFrom, dateTo, limit],
+    enabled: Boolean(tenantId && validPeriodId && tab === 'entries'),
     queryFn: async () => {
-      const qs = new URLSearchParams({ tenantId, fiscalPeriodId: periodId, limit: String(limit) });
+      const qs = new URLSearchParams({ tenantId, fiscalPeriodId: validPeriodId, limit: String(limit) });
       if (accountCode.trim()) qs.set('accountCode', accountCode.trim());
       if (partner.trim()) qs.set('partner', partner.trim());
       if (dateFrom) qs.set('dateFrom', dateFrom);
@@ -90,17 +98,17 @@ export function LedgerPage({ user }: { user: CurrentUser }) {
   });
 
   const agingQuery = useQuery({
-    queryKey: ['ledger-aging', tenantId, periodId, agingSide],
-    enabled: Boolean(tenantId && periodId && tab === 'aging'),
+    queryKey: ['ledger-aging', tenantId, validPeriodId, agingSide],
+    enabled: Boolean(tenantId && validPeriodId && tab === 'aging'),
     queryFn: () =>
-      apiFetch<AgingSummary>(`/api/v1/bilans/ledger/aging?tenantId=${tenantId}&fiscalPeriodId=${periodId}&side=${agingSide}`),
+      apiFetch<AgingSummary>(`/api/v1/bilans/ledger/aging?tenantId=${tenantId}&fiscalPeriodId=${validPeriodId}&side=${agingSide}`),
   });
 
   const partnersQuery = useQuery({
-    queryKey: ['ledger-partners', tenantId, periodId, partnerSide],
-    enabled: Boolean(tenantId && periodId && tab === 'partners'),
+    queryKey: ['ledger-partners', tenantId, validPeriodId, partnerSide],
+    enabled: Boolean(tenantId && validPeriodId && tab === 'partners'),
     queryFn: () =>
-      apiFetch<TopPartner[]>(`/api/v1/bilans/ledger/top-partners?tenantId=${tenantId}&fiscalPeriodId=${periodId}&side=${partnerSide}`),
+      apiFetch<TopPartner[]>(`/api/v1/bilans/ledger/top-partners?tenantId=${tenantId}&fiscalPeriodId=${validPeriodId}&side=${partnerSide}`),
   });
 
   const handleJobCompleted = useCallback(

@@ -46,8 +46,9 @@ type ReportView =
 
 export function StatementsPage({ user }: { user: CurrentUser }) {
   const qc = useQueryClient();
-  const { activeTenantId } = useTenant();
+  const { activeTenantId, activeTenant } = useTenant();
   const tenantId = activeTenantId ?? '';
+  const tenantJurisdiction = activeTenant?.jurisdiction ?? 'FBiH';
   const canGenerate = hasPermission(user.permissions, P.ReportsAssignedGenerate);
   const canApprove = hasPermission(user.permissions, P.ReportsAssignedApprove);
   const canExport = hasPermission(user.permissions, P.ReportsAssignedExport);
@@ -62,6 +63,13 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [finalizeTarget, setFinalizeTarget] = useState<ReportSnapshotItem | null>(null);
 
+  useEffect(() => {
+    setPeriodId('');
+    setComparePeriodId('');
+    setExpandedAop(null);
+    setNotice(null);
+  }, [tenantId]);
+
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
     enabled: Boolean(tenantId),
@@ -74,50 +82,54 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
         setPeriodId(periodsQuery.data[0].id);
         setComparePeriodId(periodsQuery.data[1]?.id ?? '');
       }
-    } else {
+    } else if (periodsQuery.isFetched) {
       setPeriodId('');
       setComparePeriodId('');
     }
-  }, [periodsQuery.data, periodId]);
+  }, [periodsQuery.data, periodsQuery.isFetched, periodId]);
 
+  const validPeriodId = periodsQuery.data?.some((p) => p.id === periodId) ? periodId : '';
   const isBsOrBu = view === 'BalanceSheet' || view === 'IncomeStatement';
-  const compareParam = comparePeriodId && comparePeriodId !== periodId ? comparePeriodId : '';
+  const compareParam =
+    comparePeriodId && comparePeriodId !== validPeriodId && periodsQuery.data?.some((p) => p.id === comparePeriodId)
+      ? comparePeriodId
+      : '';
 
   const statementQuery = useQuery({
-    queryKey: ['statement', tenantId, periodId, compareParam, view],
-    enabled: Boolean(tenantId && periodId && isBsOrBu),
+    queryKey: ['statement', tenantId, tenantJurisdiction, validPeriodId, compareParam, view],
+    enabled: Boolean(tenantId && validPeriodId && isBsOrBu),
     queryFn: () => {
-      const qs = new URLSearchParams({ tenantId, fiscalPeriodId: periodId, statementType: view });
+      const qs = new URLSearchParams({ tenantId, fiscalPeriodId: validPeriodId, statementType: view });
       if (compareParam) qs.set('compareFiscalPeriodId', compareParam);
       return apiFetch<FinancialStatementResult>(`/api/v1/bilans/reports/statement?${qs.toString()}`);
     },
   });
 
   const cashFlowQuery = useQuery({
-    queryKey: ['cash-flow', tenantId, periodId, compareParam, view],
-    enabled: Boolean(tenantId && periodId && (view === 'CashFlowIndirect' || view === 'CashFlowDirect')),
+    queryKey: ['cash-flow', tenantId, tenantJurisdiction, validPeriodId, compareParam, view],
+    enabled: Boolean(tenantId && validPeriodId && (view === 'CashFlowIndirect' || view === 'CashFlowDirect')),
     queryFn: () => {
       const method = view === 'CashFlowDirect' ? 'direct' : 'indirect';
-      const qs = new URLSearchParams({ tenantId, fiscalPeriodId: periodId, method });
+      const qs = new URLSearchParams({ tenantId, fiscalPeriodId: validPeriodId, method });
       if (compareParam) qs.set('compareFiscalPeriodId', compareParam);
       return apiFetch<CashFlowResult>(`/api/v1/bilans/management/cash-flow?${qs.toString()}`);
     },
   });
 
   const equityQuery = useQuery({
-    queryKey: ['equity-changes', tenantId, periodId, compareParam],
-    enabled: Boolean(tenantId && periodId && view === 'EquityChanges'),
+    queryKey: ['equity-changes', tenantId, tenantJurisdiction, validPeriodId, compareParam],
+    enabled: Boolean(tenantId && validPeriodId && view === 'EquityChanges'),
     queryFn: () => {
-      const qs = new URLSearchParams({ tenantId, fiscalPeriodId: periodId });
+      const qs = new URLSearchParams({ tenantId, fiscalPeriodId: validPeriodId });
       if (compareParam) qs.set('compareFiscalPeriodId', compareParam);
       return apiFetch<EquityChangesResult>(`/api/v1/bilans/management/equity-changes?${qs.toString()}`);
     },
   });
 
   const notesQuery = useQuery({
-    queryKey: ['financial-notes', tenantId, periodId],
-    enabled: Boolean(tenantId && periodId && view === 'Notes'),
-    queryFn: () => apiFetch<FinancialNotesItem | null>(`/api/v1/bilans/management/notes?tenantId=${tenantId}&fiscalPeriodId=${periodId}`),
+    queryKey: ['financial-notes', tenantId, tenantJurisdiction, validPeriodId],
+    enabled: Boolean(tenantId && validPeriodId && view === 'Notes'),
+    queryFn: () => apiFetch<FinancialNotesItem | null>(`/api/v1/bilans/management/notes?tenantId=${tenantId}&fiscalPeriodId=${validPeriodId}`),
   });
 
   useEffect(() => {
@@ -129,9 +141,9 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
   }, [notesQuery.data]);
 
   const snapshotsQuery = useQuery({
-    queryKey: ['snapshots', tenantId, periodId],
-    enabled: Boolean(tenantId && periodId),
-    queryFn: () => apiFetch<ReportSnapshotItem[]>(`/api/v1/bilans/reports/snapshots?tenantId=${tenantId}&fiscalPeriodId=${periodId}`),
+    queryKey: ['snapshots', tenantId, validPeriodId],
+    enabled: Boolean(tenantId && validPeriodId),
+    queryFn: () => apiFetch<ReportSnapshotItem[]>(`/api/v1/bilans/reports/snapshots?tenantId=${tenantId}&fiscalPeriodId=${validPeriodId}`),
   });
 
   const draftMutation = useMutation({
@@ -202,8 +214,13 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
 
   return (
     <>
-      <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-semibold text-ink">Zakonski finansijski izvještaji</h1>
+        {activeTenant && (
+          <Badge tone="neutral">
+            {activeTenant.name} · {activeTenant.jurisdiction === 'BrckoDistrikt' ? 'Brčko distrikt (DFBD)' : activeTenant.jurisdiction === 'RS' ? 'Republika Srpska (APIF)' : 'FBiH (FIA)'}
+          </Badge>
+        )}
       </div>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
@@ -499,7 +516,7 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
       {/* Sačuvane verzije (snapshots) i izvoz XLSX/PDF/FIA-APIF XML/JSON */}
       <Card>
         <CardHeader
-          title="Sačuvane verzije i zakonski izvoz (XLSX / PDF / FIA-APIF XML & JSON)"
+          title="Sačuvane verzije i zakonski izvoz (XLSX / PDF / FIA-APIF-DFBD XML & JSON)"
           description="Nepromjenjive verzionisane kopije Bilansa stanja i Bilansa uspjeha spremne za predaju nadležnim agencijama."
         />
         {snapshotsQuery.isLoading ? (
@@ -545,7 +562,7 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
                         <>
                           <a href={`/api/v1/bilans/reports/snapshots/${snap.id}/export/xlsx`} className="inline-flex items-center rounded border border-rule-strong bg-surface px-2 py-1 text-xs font-medium text-ink hover:bg-surface-2">XLSX</a>
                           <a href={`/api/v1/bilans/reports/snapshots/${snap.id}/export/pdf`} className="inline-flex items-center rounded border border-rule-strong bg-surface px-2 py-1 text-xs font-medium text-ink hover:bg-surface-2">PDF</a>
-                          <a href={`/api/v1/bilans/reports/snapshots/${snap.id}/export/xml`} className="inline-flex items-center rounded border border-rule-strong bg-surface px-2 py-1 text-xs font-medium text-ink hover:bg-surface-2">FIA/APIF XML</a>
+                          <a href={`/api/v1/bilans/reports/snapshots/${snap.id}/export/xml`} className="inline-flex items-center rounded border border-rule-strong bg-surface px-2 py-1 text-xs font-medium text-ink hover:bg-surface-2">Agencijski XML</a>
                           <a href={`/api/v1/bilans/reports/snapshots/${snap.id}/export/json`} className="inline-flex items-center rounded border border-rule-strong bg-surface px-2 py-1 text-xs font-medium text-ink hover:bg-surface-2">JSON</a>
                         </>
                       )}

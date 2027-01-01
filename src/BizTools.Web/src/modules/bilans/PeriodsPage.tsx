@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError, apiFetch, BulkCreatePeriodsResult, CurrentUser, FiscalPeriodItem } from './api';
 import { hasPermission, P } from './api';
@@ -96,6 +96,11 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
   const [lockTarget, setLockTarget] = useState<FiscalPeriodItem | null>(null);
   const [unlockTarget, setUnlockTarget] = useState<FiscalPeriodItem | null>(null);
 
+  useEffect(() => {
+    setNotice(null);
+    setFormError(null);
+  }, [tenantId]);
+
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
     enabled: Boolean(tenantId),
@@ -186,8 +191,13 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
 
   return (
     <>
-      <div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-semibold text-ink">Fiskalni periodi</h1>
+        {activeTenant && (
+          <Badge tone="neutral">
+            {activeTenant.name} · {activeTenant.jurisdiction === 'BrckoDistrikt' ? 'Brčko distrikt' : activeTenant.jurisdiction}
+          </Badge>
+        )}
       </div>
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}

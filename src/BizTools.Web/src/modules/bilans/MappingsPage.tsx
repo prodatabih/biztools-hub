@@ -51,6 +51,12 @@ export function MappingsPage({ user }: { user: CurrentUser }) {
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<AccountMappingItem | null>(null);
 
+  useEffect(() => {
+    setPeriodId('');
+    setSchemaId('');
+    setNotice(null);
+  }, [tenantId]);
+
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
     enabled: Boolean(tenantId),
@@ -60,42 +66,46 @@ export function MappingsPage({ user }: { user: CurrentUser }) {
   useEffect(() => {
     if (periodsQuery.data && periodsQuery.data.length > 0) {
       if (!periodsQuery.data.some((p) => p.id === periodId)) setPeriodId(periodsQuery.data[0].id);
-    } else {
+    } else if (periodsQuery.isFetched) {
       setPeriodId('');
     }
-  }, [periodsQuery.data, periodId]);
+  }, [periodsQuery.data, periodsQuery.isFetched, periodId]);
+
+  const validPeriodId = periodsQuery.data?.some((p) => p.id === periodId) ? periodId : '';
 
   const schemasQuery = useQuery({
     queryKey: ['aop-schemas', selectedTenant?.jurisdiction],
     enabled: Boolean(selectedTenant),
-    queryFn: () => {
-      const jur = selectedTenant?.jurisdiction === 'RS' ? 'RS' : 'FBiH';
-      return apiFetch<ReportSchemaSummary[]>(`/api/v1/bilans/mappings/schemas?jurisdiction=${jur}`);
-    },
+    queryFn: () =>
+      apiFetch<ReportSchemaSummary[]>(`/api/v1/bilans/mappings/schemas?jurisdiction=${selectedTenant!.jurisdiction}`),
   });
 
   useEffect(() => {
     if (schemasQuery.data && schemasQuery.data.length > 0) {
       if (!schemasQuery.data.some((s) => s.id === schemaId)) setSchemaId(schemasQuery.data[0].id);
+    } else if (schemasQuery.isFetched) {
+      setSchemaId('');
     }
-  }, [schemasQuery.data, schemaId]);
+  }, [schemasQuery.data, schemasQuery.isFetched, schemaId]);
+
+  const validSchemaId = schemasQuery.data?.some((s) => s.id === schemaId) ? schemaId : '';
 
   const schemaDetailQuery = useQuery({
-    queryKey: ['aop-schema-detail', schemaId],
-    enabled: Boolean(schemaId),
-    queryFn: () => apiFetch<ReportSchemaDetail>(`/api/v1/bilans/mappings/schemas/${schemaId}`),
+    queryKey: ['aop-schema-detail', validSchemaId],
+    enabled: Boolean(validSchemaId),
+    queryFn: () => apiFetch<ReportSchemaDetail>(`/api/v1/bilans/mappings/schemas/${validSchemaId}`),
   });
 
   const mappingsQuery = useQuery({
-    queryKey: ['mappings', tenantId, schemaId],
-    enabled: Boolean(tenantId && schemaId),
-    queryFn: () => apiFetch<AccountMappingItem[]>(`/api/v1/bilans/mappings?tenantId=${tenantId}&schemaId=${schemaId}`),
+    queryKey: ['mappings', tenantId, validSchemaId],
+    enabled: Boolean(tenantId && validSchemaId),
+    queryFn: () => apiFetch<AccountMappingItem[]>(`/api/v1/bilans/mappings?tenantId=${tenantId}&schemaId=${validSchemaId}`),
   });
 
   const unmappedQuery = useQuery({
-    queryKey: ['unmapped', tenantId, periodId],
-    enabled: Boolean(tenantId && periodId),
-    queryFn: () => apiFetch<UnmappedAccountItem[]>(`/api/v1/bilans/mappings/unmapped?tenantId=${tenantId}&fiscalPeriodId=${periodId}`),
+    queryKey: ['unmapped', tenantId, validPeriodId],
+    enabled: Boolean(tenantId && validPeriodId),
+    queryFn: () => apiFetch<UnmappedAccountItem[]>(`/api/v1/bilans/mappings/unmapped?tenantId=${tenantId}&fiscalPeriodId=${validPeriodId}`),
   });
 
   const saveMutation = useMutation({

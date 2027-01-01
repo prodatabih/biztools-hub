@@ -29,6 +29,7 @@ export function RegulatoryPage() {
   const canWrite = hasPermission(CorePermissions.RegulatoryAllWrite);
 
   const [tab, setTab] = useState<'rates' | 'holidays' | 'coa'>('rates');
+  const [coaJurisdiction, setCoaJurisdiction] = useState<Jurisdiction>('FBiH');
   const [rateModal, setRateModal] = useState(false);
   const [holidayModal, setHolidayModal] = useState(false);
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
@@ -60,8 +61,8 @@ export function RegulatoryPage() {
   });
 
   const templatesQuery = useQuery({
-    queryKey: ['core', 'regulatory', 'coa-templates'],
-    queryFn: () => coreApi.listChartTemplates('FBiH'),
+    queryKey: ['core', 'regulatory', 'coa-templates', coaJurisdiction],
+    queryFn: () => coreApi.listChartTemplates(coaJurisdiction),
     enabled: tab === 'coa'
   });
 
@@ -205,32 +206,49 @@ export function RegulatoryPage() {
         )}
 
         {tab === 'coa' && (
-          templatesQuery.isLoading ? (
-            <Spinner />
-          ) : templatesQuery.isError ? (
-            <div className="p-4"><ErrorNotice error={templatesQuery.error} onRetry={() => void templatesQuery.refetch()} /></div>
-          ) : (
-            <Table>
-              <thead>
-                <tr>
-                  <Th>Konto</Th>
-                  <Th>Naziv</Th>
-                  <Th>Prirodna strana</Th>
-                  <Th>Kategorija</Th>
-                </tr>
-              </thead>
-              <tbody>
-                {(templatesQuery.data ?? []).map((t) => (
-                  <tr key={t.id}>
-                    <Td className="font-mono text-xs tabular font-semibold">{t.accountCode}</Td>
-                    <Td>{t.name}</Td>
-                    <Td>{t.naturalSide === 'Debit' ? 'Duguje' : 'Potražuje'}</Td>
-                    <Td><Badge tone="neutral">{t.category}</Badge></Td>
+          <>
+            <div className="flex flex-wrap items-center gap-3 border-b border-rule px-4 py-3">
+              <div className="w-60">
+                <Field label="Jurisdikcija kontnog okvira" htmlFor="reg-coa-jur">
+                  <Select
+                    id="reg-coa-jur"
+                    value={coaJurisdiction}
+                    onChange={(e) => setCoaJurisdiction(e.target.value as Jurisdiction)}
+                  >
+                    <option value="FBiH">FBiH (FIA)</option>
+                    <option value="RS">Republika Srpska (APIF)</option>
+                    <option value="BrckoDistrikt">Brčko distrikt BiH (DFBD)</option>
+                  </Select>
+                </Field>
+              </div>
+            </div>
+            {templatesQuery.isLoading ? (
+              <Spinner />
+            ) : templatesQuery.isError ? (
+              <div className="p-4"><ErrorNotice error={templatesQuery.error} onRetry={() => void templatesQuery.refetch()} /></div>
+            ) : (
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>Konto</Th>
+                    <Th>Naziv</Th>
+                    <Th>Prirodna strana</Th>
+                    <Th>Kategorija</Th>
                   </tr>
-                ))}
-              </tbody>
-            </Table>
-          )
+                </thead>
+                <tbody>
+                  {(templatesQuery.data ?? []).map((t) => (
+                    <tr key={t.id}>
+                      <Td className="font-mono text-xs tabular font-semibold">{t.accountCode}</Td>
+                      <Td>{t.name}</Td>
+                      <Td>{t.naturalSide === 'Debit' ? 'Duguje' : 'Potražuje'}</Td>
+                      <Td><Badge tone="neutral">{t.category}</Badge></Td>
+                    </tr>
+                  ))}
+                </tbody>
+              </Table>
+            )}
+          </>
         )}
       </Card>
 

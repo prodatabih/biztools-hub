@@ -302,9 +302,6 @@ public static class CoreDbSeeder
 
     private static async Task SeedChartOfAccountsTemplatesAsync(CoreDbContext db, CancellationToken ct)
     {
-        if (await db.ChartOfAccountsTemplates.AnyAsync(ct))
-            return;
-
         // Službena sintetička konta za FBiH, RS i Brčko distrikt BiH (klase 0-8)
         var commonSynthetic = new (string Code, string Name, AccountNaturalSide Side, AccountCategory Cat)[]
         {
@@ -318,12 +315,6 @@ public static class CoreDbSeeder
             ("110", "Proizvodnja u toku", AccountNaturalSide.Debit, AccountCategory.Asset),
             ("120", "Gotovi proizvodi", AccountNaturalSide.Debit, AccountCategory.Asset),
             ("132", "Trgovačka roba u skladištu", AccountNaturalSide.Debit, AccountCategory.Asset),
-            ("200", "Blagajna", AccountNaturalSide.Debit, AccountCategory.Asset),
-            ("201", "Transakcijski računi u domaćoj valuti", AccountNaturalSide.Debit, AccountCategory.Asset),
-            ("205", "Devizni računi", AccountNaturalSide.Debit, AccountCategory.Asset),
-            ("211", "Potraživanja od kupaca u zemlji", AccountNaturalSide.Debit, AccountCategory.Asset),
-            ("212", "Potraživanja od kupaca u inostranstvu", AccountNaturalSide.Debit, AccountCategory.Asset),
-            ("219", "Ispravka vrijednosti potraživanja od kupaca", AccountNaturalSide.Credit, AccountCategory.Asset),
             ("220", "Potraživanja za više plaćene poreze i doprinose", AccountNaturalSide.Debit, AccountCategory.Asset),
             ("270", "PDV u primljenim fakturama (ulazni PDV)", AccountNaturalSide.Debit, AccountCategory.Asset),
             ("280", "Aktivna vremenska razgraničenja (AVR)", AccountNaturalSide.Debit, AccountCategory.Asset),
@@ -375,10 +366,74 @@ public static class CoreDbSeeder
             ("890", "Vanbilansna pasiva", AccountNaturalSide.Credit, AccountCategory.OffBalance)
         };
 
+        // Klasa 2 se razlikuje između FBiH/BD (20* gotovina, 21* kupci) i RS (20* kupci, 24* gotovina)
+        var fbihAndBdClass2 = new (string Code, string Name, AccountNaturalSide Side, AccountCategory Cat)[]
+        {
+            ("200", "Blagajna", AccountNaturalSide.Debit, AccountCategory.Asset),
+            ("201", "Transakcijski računi u domaćoj valuti", AccountNaturalSide.Debit, AccountCategory.Asset),
+            ("205", "Devizni računi", AccountNaturalSide.Debit, AccountCategory.Asset),
+            ("211", "Potraživanja od kupaca u zemlji", AccountNaturalSide.Debit, AccountCategory.Asset),
+            ("212", "Potraživanja od kupaca u inostranstvu", AccountNaturalSide.Debit, AccountCategory.Asset),
+            ("219", "Ispravka vrijednosti potraživanja od kupaca", AccountNaturalSide.Credit, AccountCategory.Asset)
+        };
+
+        var rsClass2 = new (string Code, string Name, AccountNaturalSide Side, AccountCategory Cat)[]
+        {
+            ("201", "Potraživanja od kupaca u zemlji", AccountNaturalSide.Debit, AccountCategory.Asset),
+            ("202", "Potraživanja od kupaca u inostranstvu", AccountNaturalSide.Debit, AccountCategory.Asset),
+            ("209", "Ispravka vrijednosti potraživanja od kupaca", AccountNaturalSide.Credit, AccountCategory.Asset),
+            ("240", "Blagajna", AccountNaturalSide.Debit, AccountCategory.Asset),
+            ("241", "Tekući (poslovni) računi u domaćoj valuti", AccountNaturalSide.Debit, AccountCategory.Asset),
+            ("244", "Devizni računi", AccountNaturalSide.Debit, AccountCategory.Asset)
+        };
+
+        if (await db.ChartOfAccountsTemplates.AnyAsync(ct))
+        {
+            // Idempotentna korekcija starijih RS šablona koji su naslijedili FBiH klasu 2 (200 Blagajna / 211 Kupci)
+            var legacyRs = await db.ChartOfAccountsTemplates
+                .Where(t => t.Jurisdiction == Jurisdiction.RS && t.IsSystem &&
+                            (t.AccountCode == "200" || t.AccountCode == "201" || t.AccountCode == "205" ||
+                             t.AccountCode == "211" || t.AccountCode == "212" || t.AccountCode == "219"))
+                .ToListAsync(ct);
+
+            var hasLegacyFbihClass2InRs = legacyRs.Any(t => t.AccountCode == "200" && t.Name == "Blagajna");
+            if (hasLegacyFbihClass2InRs)
+            {
+                db.ChartOfAccountsTemplates.RemoveRange(legacyRs);
+                var existingRsCodes = (await db.ChartOfAccountsTemplates
+                    .Where(t => t.Jurisdiction == Jurisdiction.RS)
+                    .Select(t => t.AccountCode)
+                    .ToListAsync(ct))
+                    .Except(legacyRs.Select(x => x.AccountCode))
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var (code, name, side, cat) in rsClass2)
+                {
+                    if (!existingRsCodes.Contains(code))
+                    {
+                        db.ChartOfAccountsTemplates.Add(new ChartOfAccountsTemplate
+                        {
+                            Jurisdiction = Jurisdiction.RS,
+                            AccountCode = code,
+                            Name = name,
+                            ClassDigit = code[0] - '0',
+                            GroupCode = code[..2],
+                            NaturalSide = side,
+                            Category = cat,
+                            IsSystem = true
+                        });
+                    }
+                }
+                await db.SaveChangesAsync(ct);
+            }
+            return;
+        }
+
         var jurisdictions = new[] { Jurisdiction.FBiH, Jurisdiction.RS, Jurisdiction.BrckoDistrikt };
         foreach (var j in jurisdictions)
         {
-            foreach (var (code, name, side, cat) in commonSynthetic)
+            var specific = j == Jurisdiction.RS ? rsClass2 : fbihAndBdClass2;
+            foreach (var (code, name, side, cat) in commonSynthetic.Concat(specific))
             {
                 db.ChartOfAccountsTemplates.Add(new ChartOfAccountsTemplate
                 {

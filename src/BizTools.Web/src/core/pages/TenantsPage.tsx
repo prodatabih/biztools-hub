@@ -35,7 +35,7 @@ import { TenantAiModal } from '../components/TenantAiModal';
 export function TenantsPage() {
   const queryClient = useQueryClient();
   const { hasAnyPermission, hasPermission } = useAuth();
-  const { refetchTenants } = useTenant();
+  const { activeTenantId, setActiveTenantId, refetchTenants } = useTenant();
 
   const canWrite = hasAnyPermission(CorePermissions.TenantsAssignedWrite, CorePermissions.TenantsAllWrite);
   const canManageModules = hasPermission(CorePermissions.ModulesAllManage);
@@ -93,13 +93,23 @@ export function TenantsPage() {
     },
     onSuccess: (saved) => {
       void queryClient.invalidateQueries({ queryKey: ['core', 'tenants'] });
+      void queryClient.invalidateQueries({ queryKey: ['statement'] });
+      void queryClient.invalidateQueries({ queryKey: ['aop-schemas'] });
+      void queryClient.invalidateQueries({ queryKey: ['mappings'] });
+      void queryClient.invalidateQueries({ queryKey: ['unmapped'] });
+      void queryClient.invalidateQueries({ queryKey: ['trial-balance'] });
+      void queryClient.invalidateQueries({ queryKey: ['snapshots'] });
+      void queryClient.invalidateQueries({ queryKey: ['cash-flow'] });
+      void queryClient.invalidateQueries({ queryKey: ['equity-changes'] });
+      void queryClient.invalidateQueries({ queryKey: ['financial-notes'] });
+      void queryClient.invalidateQueries({ queryKey: ['core', 'dashboard'] });
       refetchTenants();
       setModalOpen(false);
       setNotice({
         tone: 'good',
         text: editing
-          ? `Firma "${saved.name}" je uspješno ažurirana.`
-          : `Firma "${saved.name}" je kreirana i automatski je naslijedila zakonski kontni okvir (${saved.jurisdiction}).`
+          ? `Firma "${saved.name}" je uspješno ažurirana (${saved.jurisdiction}).`
+          : `Firma "${saved.name}" je kreirana i naslijedila je zakonski kontni okvir (${saved.jurisdiction}). Kliknite „Aktiviraj“ za rad u ovoj firmi.`
       });
     },
     onError: (err) => {
@@ -227,12 +237,19 @@ export function TenantsPage() {
                 <tr key={t.id} className="hover:bg-surface-2">
                   <Td className="font-mono text-xs">{t.code}</Td>
                   <Td>
-                    <div className="font-medium text-ink">{t.name}</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-medium text-ink">{t.name}</span>
+                      {t.id === activeTenantId && (
+                        <Badge tone="accent">Aktivna u radu</Badge>
+                      )}
+                    </div>
                     {t.city && <div className="text-xs text-ink-soft">{t.city}</div>}
                   </Td>
                   <Td className="font-mono text-xs tabular">{t.taxIdJib}</Td>
                   <Td>
-                    <Badge tone="neutral">{t.jurisdiction}</Badge>
+                    <Badge tone="neutral">
+                      {t.jurisdiction === 'BrckoDistrikt' ? 'Brčko distrikt' : t.jurisdiction}
+                    </Badge>
                   </Td>
                   <Td>
                     <Badge tone={t.isActive ? 'good' : 'warn'}>
@@ -240,7 +257,21 @@ export function TenantsPage() {
                     </Badge>
                   </Td>
                   <Td align="right">
-                    <div className="inline-flex items-center gap-1.5">
+                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                      {t.isActive && t.id !== activeTenantId && (
+                        <Button
+                          variant="primary"
+                          onClick={() => {
+                            setActiveTenantId(t.id);
+                            setNotice({
+                              tone: 'good',
+                              text: `Aktivna firma je sada „${t.name}“ (${t.jurisdiction === 'BrckoDistrikt' ? 'Brčko distrikt' : t.jurisdiction}).`
+                            });
+                          }}
+                        >
+                          Aktiviraj
+                        </Button>
+                      )}
                       {canWrite && (
                         <Button variant="ghost" onClick={() => setAiTenant(t)}>
                           AI podešenja

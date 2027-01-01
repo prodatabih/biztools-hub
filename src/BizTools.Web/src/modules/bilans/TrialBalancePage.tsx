@@ -66,6 +66,11 @@ export function TrialBalancePage({ user }: { user: CurrentUser }) {
   const [tplError, setTplError] = useState<string | null>(null);
   const [deleteTplTarget, setDeleteTplTarget] = useState<ImportTemplateItem | null>(null);
 
+  useEffect(() => {
+    setPeriodId('');
+    setNotice(null);
+  }, [tenantId]);
+
   const periodsQuery = useQuery({
     queryKey: ['periods', tenantId],
     enabled: Boolean(tenantId),
@@ -77,10 +82,12 @@ export function TrialBalancePage({ user }: { user: CurrentUser }) {
       if (!periodsQuery.data.some((p) => p.id === periodId)) {
         setPeriodId(periodsQuery.data[0].id);
       }
-    } else {
+    } else if (periodsQuery.isFetched) {
       setPeriodId('');
     }
-  }, [periodsQuery.data, periodId]);
+  }, [periodsQuery.data, periodsQuery.isFetched, periodId]);
+
+  const validPeriodId = periodsQuery.data?.some((p) => p.id === periodId) ? periodId : '';
 
   const templatesQuery = useQuery({
     queryKey: ['import-templates', tenantId],
@@ -133,12 +140,12 @@ export function TrialBalancePage({ user }: { user: CurrentUser }) {
   });
 
   const tbQuery = useQuery({
-    queryKey: ['trial-balance', tenantId, periodId, accountPrefix, includeZero],
-    enabled: Boolean(tenantId && periodId),
+    queryKey: ['trial-balance', tenantId, validPeriodId, accountPrefix, includeZero],
+    enabled: Boolean(tenantId && validPeriodId),
     queryFn: () => {
       const qs = new URLSearchParams({
         tenantId,
-        fiscalPeriodId: periodId,
+        fiscalPeriodId: validPeriodId,
         includeZeroBalances: String(includeZero),
       });
       if (accountPrefix.trim()) qs.set('accountPrefix', accountPrefix.trim());
