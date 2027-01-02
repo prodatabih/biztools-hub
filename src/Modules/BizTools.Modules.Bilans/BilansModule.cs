@@ -75,6 +75,7 @@ public sealed class BilansModule : IBizToolsModule
         services.AddSingleton<IBudgetFileParser, BudgetFileParser>();
         services.AddSingleton<IDocumentTextExtractor, DocumentTextExtractor>();
         services.AddSingleton<IStatementExporter, StatementExporter>();
+        services.AddSingleton<IOfficialStatutoryExporter, OfficialStatutoryExporter>();
         services.AddSingleton<IPhase2Exporter, Phase2Exporter>();
         services.AddSingleton<IBoardPackExporter, BoardPackExporter>();
         services.AddHttpClient();
@@ -86,6 +87,7 @@ public sealed class BilansModule : IBizToolsModule
         services.AddScoped<TrialBalanceService>();
         services.AddScoped<SchemaAndMappingService>();
         services.AddScoped<AccountingEngineService>();
+        services.AddScoped<OfficialStatutoryReportService>();
         services.AddScoped<AccountingPolicyService>();
         services.AddScoped<LedgerService>();
         services.AddScoped<ManagementReportingService>();

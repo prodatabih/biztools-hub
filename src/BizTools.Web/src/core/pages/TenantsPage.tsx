@@ -58,6 +58,13 @@ export function TenantsPage() {
   const [currency, setCurrency] = useState('BAM');
   const [address, setAddress] = useState('');
   const [city, setCity] = useState('');
+  const [registrationNumberMb, setRegistrationNumberMb] = useState('');
+  const [activityCodeKd, setActivityCodeKd] = useState('');
+  const [municipality, setMunicipality] = useState('');
+  const [directorName, setDirectorName] = useState('');
+  const [accountantName, setAccountantName] = useState('');
+  const [accountantLicenseNumber, setAccountantLicenseNumber] = useState('');
+  const [bankAccountNumber, setBankAccountNumber] = useState('');
   const [isVip, setIsVip] = useState(false);
   const [isActive, setIsActive] = useState(true);
   const [internalNotes, setInternalNotes] = useState('');
@@ -85,6 +92,13 @@ export function TenantsPage() {
         currency,
         address: address || null,
         city: city || null,
+        registrationNumberMb: registrationNumberMb || null,
+        activityCodeKd: activityCodeKd || null,
+        municipality: municipality || null,
+        directorName: directorName || null,
+        accountantName: accountantName || null,
+        accountantLicenseNumber: accountantLicenseNumber || null,
+        bankAccountNumber: bankAccountNumber || null,
         isVip,
         isActive,
         internalNotes: internalNotes || null
@@ -94,6 +108,7 @@ export function TenantsPage() {
     onSuccess: (saved) => {
       void queryClient.invalidateQueries({ queryKey: ['core', 'tenants'] });
       void queryClient.invalidateQueries({ queryKey: ['statement'] });
+      void queryClient.invalidateQueries({ queryKey: ['official-statement'] });
       void queryClient.invalidateQueries({ queryKey: ['aop-schemas'] });
       void queryClient.invalidateQueries({ queryKey: ['mappings'] });
       void queryClient.invalidateQueries({ queryKey: ['unmapped'] });
@@ -148,6 +163,13 @@ export function TenantsPage() {
     setCurrency('BAM');
     setAddress('');
     setCity('');
+    setRegistrationNumberMb('');
+    setActivityCodeKd('');
+    setMunicipality('');
+    setDirectorName('');
+    setAccountantName('');
+    setAccountantLicenseNumber('');
+    setBankAccountNumber('');
     setIsVip(false);
     setIsActive(true);
     setInternalNotes('');
@@ -167,11 +189,25 @@ export function TenantsPage() {
     setIsVip(t.isVip);
     setIsActive(t.isActive);
     setAddress('');
+    setRegistrationNumberMb('');
+    setActivityCodeKd('');
+    setMunicipality('');
+    setDirectorName('');
+    setAccountantName('');
+    setAccountantLicenseNumber('');
+    setBankAccountNumber('');
     setInternalNotes('');
     setModalOpen(true);
     try {
       const detail = await coreApi.getTenant(t.id);
       setAddress(detail.address ?? '');
+      setRegistrationNumberMb(detail.registrationNumberMb ?? '');
+      setActivityCodeKd(detail.activityCodeKd ?? '');
+      setMunicipality(detail.municipality ?? '');
+      setDirectorName(detail.directorName ?? '');
+      setAccountantName(detail.accountantName ?? '');
+      setAccountantLicenseNumber(detail.accountantLicenseNumber ?? '');
+      setBankAccountNumber(detail.bankAccountNumber ?? '');
       setInternalNotes(detail.internalNotes ?? '');
     } catch {
       // Već imamo osnovne podatke
@@ -345,6 +381,34 @@ export function TenantsPage() {
           <Field label="Adresa" className="sm:col-span-2">
             <Input value={address} onChange={(e) => setAddress(e.target.value)} />
           </Field>
+
+          <div className="mt-1 border-t border-rule pt-3 sm:col-span-2">
+            <div className="text-xs font-semibold uppercase tracking-wide text-ink-soft">
+              Zaglavlje za zvanične zakonske obrasce (DFBD / FIA / APIF)
+            </div>
+          </div>
+          <Field label="Matični broj (MB)">
+            <Input value={registrationNumberMb} onChange={(e) => setRegistrationNumberMb(e.target.value)} placeholder="npr. 11234567" />
+          </Field>
+          <Field label="Šifra djelatnosti (KD BiH)">
+            <Input value={activityCodeKd} onChange={(e) => setActivityCodeKd(e.target.value)} placeholder="npr. 46.90" />
+          </Field>
+          <Field label="Općina / Kanton / Distrikt">
+            <Input value={municipality} onChange={(e) => setMunicipality(e.target.value)} placeholder="npr. Brčko distrikt BiH" />
+          </Field>
+          <Field label="Glavni transakcijski račun">
+            <Input value={bankAccountNumber} onChange={(e) => setBankAccountNumber(e.target.value)} placeholder="npr. 1610000000000011" />
+          </Field>
+          <Field label="Ovlašteno lice (Direktor)">
+            <Input value={directorName} onChange={(e) => setDirectorName(e.target.value)} placeholder="Ime i prezime" />
+          </Field>
+          <Field label="Certificirani računovođa">
+            <Input value={accountantName} onChange={(e) => setAccountantName(e.target.value)} placeholder="Ime i prezime" />
+          </Field>
+          <Field label="Broj licence / certifikata računovođe" className="sm:col-span-2">
+            <Input value={accountantLicenseNumber} onChange={(e) => setAccountantLicenseNumber(e.target.value)} placeholder="npr. CR-12345" />
+          </Field>
+
           <Field label="Interne napomene (ne šalju se u chat)" className="sm:col-span-2">
             <Textarea rows={2} value={internalNotes} onChange={(e) => setInternalNotes(e.target.value)} />
           </Field>

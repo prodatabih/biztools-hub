@@ -115,7 +115,7 @@ public sealed class AiChatService(
         "kartica_konta", "uvezi_ucitanu_karticu_konta", "uvezi_karticu_konta",
         "bruto_bilans", "uvezi_ucitani_bruto_bilans", "uvezi_bruto_bilans",
         "status_uvoza", "lista_uvoza_poslova",
-        "finansijski_izvjestaj", "sacuvani_izvjestaji", "generisi_izvjestaj", "obrisi_nacrt_izvjestaja",
+        "finansijski_izvjestaj", "zvanicni_finansijski_izvjestaj", "sacuvani_izvjestaji", "generisi_izvjestaj", "obrisi_nacrt_izvjestaja",
         "bilans_stanja", "bilans_uspjeha", "novcani_tok", "finansijski_pokazatelji",
         "lista_anomalija", "starosna_struktura", "top_partneri",
         "obracunaj_zateznu_kamatu", "lista_kamatnih_listova", "kreiraj_kamatni_list",

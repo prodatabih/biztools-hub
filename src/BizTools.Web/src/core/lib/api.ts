@@ -143,6 +143,13 @@ export interface TenantDetail {
   currency: string;
   address?: string | null;
   city?: string | null;
+  registrationNumberMb?: string | null;
+  activityCodeKd?: string | null;
+  municipality?: string | null;
+  directorName?: string | null;
+  accountantName?: string | null;
+  accountantLicenseNumber?: string | null;
+  bankAccountNumber?: string | null;
   isVip: boolean;
   isActive: boolean;
   internalNotes?: string | null;

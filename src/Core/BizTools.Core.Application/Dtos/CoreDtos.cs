@@ -41,7 +41,14 @@ public sealed record TenantDetailDto(
     bool IsActive,
     [property: NotForChat] string? InternalNotes,
     DateTimeOffset CreatedAt,
-    IReadOnlyList<TenantModuleStatusDto> Modules);
+    IReadOnlyList<TenantModuleStatusDto> Modules,
+    string? RegistrationNumberMb = null,
+    string? ActivityCodeKd = null,
+    string? Municipality = null,
+    string? DirectorName = null,
+    string? AccountantName = null,
+    string? AccountantLicenseNumber = null,
+    string? BankAccountNumber = null);
 
 public sealed record SaveTenantRequest(
     string Code,
@@ -55,7 +62,14 @@ public sealed record SaveTenantRequest(
     string? City = null,
     bool IsVip = false,
     bool IsActive = true,
-    string? InternalNotes = null);
+    string? InternalNotes = null,
+    string? RegistrationNumberMb = null,
+    string? ActivityCodeKd = null,
+    string? Municipality = null,
+    string? DirectorName = null,
+    string? AccountantName = null,
+    string? AccountantLicenseNumber = null,
+    string? BankAccountNumber = null);
 
 public sealed record UpdateTenantModuleRequest(
     string ModuleKey,

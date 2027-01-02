@@ -106,6 +106,13 @@ public sealed class TenantService(
                 Currency = string.IsNullOrWhiteSpace(request.Currency) ? "BAM" : request.Currency.Trim().ToUpperInvariant(),
                 Address = NormalizeOptional(request.Address),
                 City = NormalizeOptional(request.City),
+                RegistrationNumberMb = NormalizeOptional(request.RegistrationNumberMb),
+                ActivityCodeKd = NormalizeOptional(request.ActivityCodeKd),
+                Municipality = NormalizeOptional(request.Municipality),
+                DirectorName = NormalizeOptional(request.DirectorName),
+                AccountantName = NormalizeOptional(request.AccountantName),
+                AccountantLicenseNumber = NormalizeOptional(request.AccountantLicenseNumber),
+                BankAccountNumber = NormalizeOptional(request.BankAccountNumber),
                 IsVip = request.IsVip,
                 IsActive = request.IsActive,
                 InternalNotes = NormalizeOptional(request.InternalNotes),
@@ -210,6 +217,13 @@ public sealed class TenantService(
         tenant.Currency = string.IsNullOrWhiteSpace(request.Currency) ? "BAM" : request.Currency.Trim().ToUpperInvariant();
         tenant.Address = NormalizeOptional(request.Address);
         tenant.City = NormalizeOptional(request.City);
+        tenant.RegistrationNumberMb = NormalizeOptional(request.RegistrationNumberMb);
+        tenant.ActivityCodeKd = NormalizeOptional(request.ActivityCodeKd);
+        tenant.Municipality = NormalizeOptional(request.Municipality);
+        tenant.DirectorName = NormalizeOptional(request.DirectorName);
+        tenant.AccountantName = NormalizeOptional(request.AccountantName);
+        tenant.AccountantLicenseNumber = NormalizeOptional(request.AccountantLicenseNumber);
+        tenant.BankAccountNumber = NormalizeOptional(request.BankAccountNumber);
         tenant.IsVip = request.IsVip;
         tenant.IsActive = request.IsActive;
         tenant.InternalNotes = NormalizeOptional(request.InternalNotes);
@@ -303,7 +317,14 @@ public sealed class TenantService(
         t.IsActive,
         t.InternalNotes,
         t.CreatedAt,
-        BuildModuleStatuses(t.ModuleEntitlements));
+        BuildModuleStatuses(t.ModuleEntitlements),
+        t.RegistrationNumberMb,
+        t.ActivityCodeKd,
+        t.Municipality,
+        t.DirectorName,
+        t.AccountantName,
+        t.AccountantLicenseNumber,
+        t.BankAccountNumber);
 
     private IReadOnlyList<string> ResolveEnabledModuleKeys(IEnumerable<TenantModuleEntitlement> entitlements)
     {

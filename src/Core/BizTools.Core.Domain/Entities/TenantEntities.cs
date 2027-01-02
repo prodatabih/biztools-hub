@@ -17,6 +17,13 @@ public sealed class Tenant
     public string Currency { get; set; } = "BAM";
     public string? Address { get; set; }
     public string? City { get; set; }
+    public string? RegistrationNumberMb { get; set; }
+    public string? ActivityCodeKd { get; set; }
+    public string? Municipality { get; set; }
+    public string? DirectorName { get; set; }
+    public string? AccountantName { get; set; }
+    public string? AccountantLicenseNumber { get; set; }
+    public string? BankAccountNumber { get; set; }
     public bool IsVip { get; set; }
     public bool IsActive { get; set; } = true;
     public string? InternalNotes { get; set; }

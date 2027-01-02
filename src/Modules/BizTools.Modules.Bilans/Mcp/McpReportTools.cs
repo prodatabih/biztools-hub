@@ -13,7 +13,10 @@ namespace BizTools.Modules.Bilans.Mcp;
 
 [McpServerToolType]
 [RequiresModule(BilansPermissions.ModuleKey)]
-public sealed class McpReportTools(IMcpToolRunner runner, AccountingEngineService engine)
+public sealed class McpReportTools(
+    IMcpToolRunner runner,
+    AccountingEngineService engine,
+    OfficialStatutoryReportService officialService)
 {
     [McpMirrors(typeof(ReportsController), nameof(ReportsController.Compute))]
     [HasPermission(BilansPermissions.ReportsAssignedRead)]
@@ -28,6 +31,20 @@ public sealed class McpReportTools(IMcpToolRunner runner, AccountingEngineServic
         CancellationToken ct = default) =>
         runner.RunAsync("finansijski_izvjestaj", new { firmaId, periodId, tipIzvjestaja, uporedniPeriodId, reklasifikujMinusGotovine },
             () => engine.ComputeStatementAsync(firmaId, periodId, tipIzvjestaja, uporedniPeriodId, reklasifikujMinusGotovine, ct), ct);
+
+    [McpMirrors(typeof(ReportsController), nameof(ReportsController.ComputeOfficial))]
+    [HasPermission(BilansPermissions.ReportsAssignedRead)]
+    [McpServerTool(Name = "zvanicni_finansijski_izvjestaj", ReadOnly = true, Title = "Zvanični zakonski izvještaj (DFBD / FIA / APIF)")]
+    [Description("Deterministički izračunava puni zvanični zakonski obrazac Bilansa stanja ili Bilansa uspjeha prema jurisdikciji firme: FBiH (FIA Sl. novine 81/21 i 102/22), Republika Srpska (APIF SG RS 59/22 i 129/22) ili Brčko distrikt BiH (DFBD), uključujući kolone Bruto/Ispravka vrijednosti/Neto/Prethodna, puno zakonsko zaglavlje i sve pred-predajne kontrole.")]
+    public Task<string> ZvanicniFinansijskiIzvjestaj(
+        [Description("Id firme (GUID).")] Guid firmaId,
+        [Description("Id fiskalnog perioda (GUID).")] Guid periodId,
+        [Description("Tip izvještaja: BalanceSheet ili IncomeStatement.")] StatementType tipIzvjestaja,
+        [Description("Opcioni Id uporednog perioda (GUID).")] Guid? uporedniPeriodId = null,
+        [Description("Ako je true, negativan saldo bankovnih računa (overdraft) reklasifikuje iz gotovine u kratkoročne finansijske obaveze.")] bool? reklasifikujMinusGotovine = null,
+        CancellationToken ct = default) =>
+        runner.RunAsync("zvanicni_finansijski_izvjestaj", new { firmaId, periodId, tipIzvjestaja, uporedniPeriodId, reklasifikujMinusGotovine },
+            () => officialService.ComputeOfficialStatementAsync(firmaId, periodId, tipIzvjestaja, uporedniPeriodId, reklasifikujMinusGotovine, ct), ct);
 
     [McpMirrors(typeof(ReportsController), nameof(ReportsController.ListSnapshots))]
     [HasPermission(BilansPermissions.ReportsAssignedRead)]

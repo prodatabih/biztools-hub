@@ -59,12 +59,14 @@ public static partial class FormulaEvaluator
             return sum.ToString(CultureInfo.InvariantCulture);
         });
 
+        var aopSet = new HashSet<string>(orderedAopCodes, StringComparer.OrdinalIgnoreCase);
+
         // MAX0(x) = max(0, x) i MIN0(x) = max(0, -x) (za razdvajanje dobitka i gubitka)
         while (MaxZeroRegex().IsMatch(expr))
         {
             expr = MaxZeroRegex().Replace(expr, m =>
             {
-                var inner = EvaluateArithmetic(m.Groups[1].Value, aopValues);
+                var inner = EvaluateArithmetic(m.Groups[1].Value, aopValues, aopSet);
                 return Math.Max(0m, inner).ToString(CultureInfo.InvariantCulture);
             });
         }
@@ -73,12 +75,12 @@ public static partial class FormulaEvaluator
         {
             expr = MinZeroRegex().Replace(expr, m =>
             {
-                var inner = EvaluateArithmetic(m.Groups[1].Value, aopValues);
+                var inner = EvaluateArithmetic(m.Groups[1].Value, aopValues, aopSet);
                 return Math.Max(0m, -inner).ToString(CultureInfo.InvariantCulture);
             });
         }
 
-        return Math.Round(EvaluateArithmetic(expr, aopValues), 2, MidpointRounding.AwayFromZero);
+        return Math.Round(EvaluateArithmetic(expr, aopValues, aopSet), 2, MidpointRounding.AwayFromZero);
     }
 
     private static int IndexOf(IReadOnlyList<string> list, string value)
@@ -91,11 +93,11 @@ public static partial class FormulaEvaluator
         return -1;
     }
 
-    private static decimal EvaluateArithmetic(string expr, IReadOnlyDictionary<string, decimal> aopValues)
+    private static decimal EvaluateArithmetic(string expr, IReadOnlyDictionary<string, decimal> aopValues, IReadOnlySet<string> knownAops)
     {
         var tokens = Tokenize(expr);
         var pos = 0;
-        return ParseAddSub(tokens, ref pos, aopValues);
+        return ParseAddSub(tokens, ref pos, aopValues, knownAops);
     }
 
     private static List<string> Tokenize(string expr)
@@ -122,34 +124,34 @@ public static partial class FormulaEvaluator
         return tokens;
     }
 
-    private static decimal ParseAddSub(List<string> tokens, ref int pos, IReadOnlyDictionary<string, decimal> aopValues)
+    private static decimal ParseAddSub(List<string> tokens, ref int pos, IReadOnlyDictionary<string, decimal> aopValues, IReadOnlySet<string> knownAops)
     {
-        var left = ParseUnary(tokens, ref pos, aopValues);
+        var left = ParseUnary(tokens, ref pos, aopValues, knownAops);
         while (pos < tokens.Count && tokens[pos] is "+" or "-")
         {
             var op = tokens[pos++];
-            var right = ParseUnary(tokens, ref pos, aopValues);
+            var right = ParseUnary(tokens, ref pos, aopValues, knownAops);
             left = op == "+" ? left + right : left - right;
         }
         return left;
     }
 
-    private static decimal ParseUnary(List<string> tokens, ref int pos, IReadOnlyDictionary<string, decimal> aopValues)
+    private static decimal ParseUnary(List<string> tokens, ref int pos, IReadOnlyDictionary<string, decimal> aopValues, IReadOnlySet<string> knownAops)
     {
         if (pos < tokens.Count && tokens[pos] == "-")
         {
             pos++;
-            return -ParsePrimary(tokens, ref pos, aopValues);
+            return -ParsePrimary(tokens, ref pos, aopValues, knownAops);
         }
         if (pos < tokens.Count && tokens[pos] == "+")
         {
             pos++;
-            return ParsePrimary(tokens, ref pos, aopValues);
+            return ParsePrimary(tokens, ref pos, aopValues, knownAops);
         }
-        return ParsePrimary(tokens, ref pos, aopValues);
+        return ParsePrimary(tokens, ref pos, aopValues, knownAops);
     }
 
-    private static decimal ParsePrimary(List<string> tokens, ref int pos, IReadOnlyDictionary<string, decimal> aopValues)
+    private static decimal ParsePrimary(List<string> tokens, ref int pos, IReadOnlyDictionary<string, decimal> aopValues, IReadOnlySet<string> knownAops)
     {
         if (pos >= tokens.Count)
             return 0m;
@@ -157,7 +159,7 @@ public static partial class FormulaEvaluator
         var tok = tokens[pos++];
         if (tok == "(")
         {
-            var val = ParseAddSub(tokens, ref pos, aopValues);
+            var val = ParseAddSub(tokens, ref pos, aopValues, knownAops);
             if (pos < tokens.Count && tokens[pos] == ")") pos++;
             return val;
         }
@@ -165,6 +167,10 @@ public static partial class FormulaEvaluator
         // Prvo provjeri je li AOP kod u rječniku (npr. "002", "101", "205")
         if (aopValues.TryGetValue(tok, out var aopVal))
             return aopVal;
+
+        // Ako je poznati AOP kod iz šeme ali nema upisane vrijednosti, vrati 0 (nikad ga ne tumači kao broj!)
+        if (knownAops.Contains(tok))
+            return 0m;
 
         // Inače numerički literal (npr. zamijenjeni @NET_PROFIT ili rezultat SUM)
         if (decimal.TryParse(tok, NumberStyles.Number, CultureInfo.InvariantCulture, out var literal))

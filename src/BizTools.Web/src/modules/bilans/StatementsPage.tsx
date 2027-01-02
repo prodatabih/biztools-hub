@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ApiError,
@@ -9,6 +9,7 @@ import {
   FinancialNotesItem,
   FinancialStatementResult,
   FiscalPeriodItem,
+  OfficialStatutoryStatementResult,
   ReportSnapshotItem,
   StatementType,
 } from './api';
@@ -45,6 +46,8 @@ type ReportView =
   | 'EquityChanges'
   | 'Notes';
 
+type StatementDisplayMode = 'official' | 'summary';
+
 export function StatementsPage({ user }: { user: CurrentUser }) {
   const qc = useQueryClient();
   const { activeTenantId, activeTenant } = useTenant();
@@ -58,6 +61,8 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
   const [periodId, setPeriodId] = useState('');
   const [comparePeriodId, setComparePeriodId] = useState('');
   const [reclassifyOverdraft, setReclassifyOverdraft] = useState(false);
+  const [formMode, setFormMode] = useState<StatementDisplayMode>('official');
+  const [hideZeroRows, setHideZeroRows] = useState(false);
   const [view, setView] = useState<ReportView>('BalanceSheet');
   const [expandedAop, setExpandedAop] = useState<string | null>(null);
   const [drillTarget, setDrillTarget] = useState<DrillDownTarget | null>(null);
@@ -65,6 +70,8 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [finalizeTarget, setFinalizeTarget] = useState<ReportSnapshotItem | null>(null);
   const [deleteSnapshotTarget, setDeleteSnapshotTarget] = useState<ReportSnapshotItem | null>(null);
+  const [fiaUploading, setFiaUploading] = useState(false);
+  const fiaFileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setPeriodId('');
@@ -99,9 +106,25 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
       ? comparePeriodId
       : '';
 
+  const buildOfficialQueryString = (stType: StatementType) => {
+    const qs = new URLSearchParams({ tenantId, fiscalPeriodId: validPeriodId, statementType: stType });
+    if (compareParam) qs.set('compareFiscalPeriodId', compareParam);
+    if (reclassifyOverdraft) qs.set('reclassifyOverdraft', 'true');
+    return qs.toString();
+  };
+
+  const officialQuery = useQuery({
+    queryKey: ['official-statement', tenantId, tenantJurisdiction, validPeriodId, compareParam, view, reclassifyOverdraft],
+    enabled: Boolean(tenantId && validPeriodId && isBsOrBu && formMode === 'official'),
+    queryFn: () =>
+      apiFetch<OfficialStatutoryStatementResult>(
+        `/api/v1/bilans/reports/official?${buildOfficialQueryString(view as StatementType)}`
+      ),
+  });
+
   const statementQuery = useQuery({
     queryKey: ['statement', tenantId, tenantJurisdiction, validPeriodId, compareParam, view, reclassifyOverdraft],
-    enabled: Boolean(tenantId && validPeriodId && isBsOrBu),
+    enabled: Boolean(tenantId && validPeriodId && isBsOrBu && formMode === 'summary'),
     queryFn: () => {
       const qs = new URLSearchParams({ tenantId, fiscalPeriodId: validPeriodId, statementType: view });
       if (compareParam) qs.set('compareFiscalPeriodId', compareParam);
@@ -109,6 +132,61 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
       return apiFetch<FinancialStatementResult>(`/api/v1/bilans/reports/statement?${qs.toString()}`);
     },
   });
+
+  const handleFiaTemplateUpload = async (file: File) => {
+    if (!tenantId || !validPeriodId) return;
+    setFiaUploading(true);
+    setNotice(null);
+    try {
+      const qs = new URLSearchParams({ tenantId, fiscalPeriodId: validPeriodId });
+      if (compareParam) qs.set('compareFiscalPeriodId', compareParam);
+      if (reclassifyOverdraft) qs.set('reclassifyOverdraft', 'true');
+      const formData = new FormData();
+      formData.append('file', file);
+
+      const res = await fetch(`/api/v1/bilans/reports/official/fill-fia-template?${qs.toString()}`, {
+        method: 'POST',
+        body: formData,
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        let msg = `Popunjavanje FIA predloška nije uspjelo (${res.status}).`;
+        try {
+          const parsed = JSON.parse(errText) as { message?: string; detail?: string };
+          if (parsed.message || parsed.detail) msg = parsed.message || parsed.detail || msg;
+        } catch {
+          // Zadrži osnovnu poruku
+        }
+        throw new Error(msg);
+      }
+
+      const filledCells = res.headers.get('X-Fia-Filled-Cells') ?? '?';
+      const blob = await res.blob();
+      const disp = res.headers.get('Content-Disposition') ?? '';
+      const fnMatch = disp.match(/filename\*?=(?:UTF-8''|")?([^";]+)/i);
+      const downloadName = fnMatch ? decodeURIComponent(fnMatch[1].replace(/"/g, '')) : `${file.name.replace(/\.xlsx$/i, '')}_POPUNJENO.xlsx`;
+
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = downloadName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+
+      setNotice({
+        tone: 'good',
+        text: `✓ FIA predložak je uspješno popunjen (upisano ${filledCells} otključanih AOP ćelija, sve FIA formule i barkodovi su očuvani).`,
+      });
+    } catch (err) {
+      setNotice({ tone: 'bad', text: err instanceof Error ? err.message : 'Popunjavanje FIA predloška nije uspjelo.' });
+    } finally {
+      setFiaUploading(false);
+      if (fiaFileInputRef.current) fiaFileInputRef.current.value = '';
+    }
+  };
 
   const cashFlowQuery = useQuery({
     queryKey: ['cash-flow', tenantId, tenantJurisdiction, validPeriodId, compareParam, view],
@@ -233,9 +311,33 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
   });
 
   const st = statementQuery.data;
+  const off = officialQuery.data;
   const cf = cashFlowQuery.data;
   const eq = equityQuery.data;
   const notes = notesQuery.data;
+
+  const officialXlsxUrl =
+    tenantId && validPeriodId && isBsOrBu
+      ? `/api/v1/bilans/reports/official/export/xlsx?${buildOfficialQueryString(view as StatementType)}`
+      : null;
+  const officialPdfUrl =
+    tenantId && validPeriodId && isBsOrBu
+      ? `/api/v1/bilans/reports/official/export/pdf?${buildOfficialQueryString(view as StatementType)}`
+      : null;
+
+  const visibleOfficialLines = off
+    ? hideZeroRows
+      ? off.lines.filter(
+          (l) =>
+            l.kind === 'Total' ||
+            l.kind === 'Subtotal' ||
+            l.grossAmount !== 0 ||
+            l.allowanceAmount !== 0 ||
+            l.netAmount !== 0 ||
+            (l.priorAmount ?? 0) !== 0
+        )
+      : off.lines
+    : [];
 
   return (
     <>
@@ -250,19 +352,65 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
 
       {notice && <Notice tone={notice.tone}>{notice.text}</Notice>}
 
+      <input
+        ref={fiaFileInputRef}
+        type="file"
+        accept=".xlsx"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleFiaTemplateUpload(f);
+        }}
+      />
+
       <Card>
         <CardHeader
           title="Parametri obračuna"
           actions={
-            canGenerate && isBsOrBu && st ? (
-              <Button variant="primary" disabled={draftMutation.isPending} onClick={() => draftMutation.mutate()}>
-                {draftMutation.isPending ? 'Čuvam nacrt…' : 'Sačuvaj nacrt'}
-              </Button>
-            ) : canGenerate && view === 'Notes' && periodId ? (
-              <Button variant="primary" disabled={generateNotesMutation.isPending} onClick={() => generateNotesMutation.mutate()}>
-                {generateNotesMutation.isPending ? 'Generišem…' : 'Generiši AI nacrt Bilješki'}
-              </Button>
-            ) : undefined
+            <div className="flex flex-wrap items-center gap-2">
+              {isBsOrBu && formMode === 'official' && canExport && off && officialXlsxUrl && officialPdfUrl && (
+                <>
+                  {off.jurisdiction === 'FBiH' && (
+                    <Button
+                      variant="primary"
+                      disabled={fiaUploading}
+                      onClick={() => fiaFileInputRef.current?.click()}
+                    >
+                      {fiaUploading ? 'Popunjavam FIA…' : 'Popuni moj FIA predložak (.xlsx)'}
+                    </Button>
+                  )}
+                  <a
+                    href={officialXlsxUrl}
+                    className={`inline-flex items-center rounded px-3 py-1.5 text-xs font-medium ${
+                      off.jurisdiction === 'FBiH'
+                        ? 'border border-rule-strong bg-surface text-ink hover:bg-surface-2'
+                        : 'bg-accent text-white hover:opacity-90'
+                    }`}
+                  >
+                    {off.jurisdiction === 'RS'
+                      ? 'Preuzmi RS APIF 2025 (.xlsx)'
+                      : off.jurisdiction === 'BrckoDistrikt'
+                        ? 'Preuzmi DFBD obrazac (.xlsx)'
+                        : 'Zvanični FIA XLSX'}
+                  </a>
+                  <a
+                    href={officialPdfUrl}
+                    className="inline-flex items-center rounded border border-rule-strong bg-surface px-3 py-1.5 text-xs font-medium text-ink hover:bg-surface-2"
+                  >
+                    Zvanični PDF
+                  </a>
+                </>
+              )}
+              {canGenerate && isBsOrBu && (formMode === 'summary' ? st : off) ? (
+                <Button variant={formMode === 'summary' ? 'primary' : 'secondary'} disabled={draftMutation.isPending} onClick={() => draftMutation.mutate()}>
+                  {draftMutation.isPending ? 'Čuvam nacrt…' : 'Sačuvaj nacrt'}
+                </Button>
+              ) : canGenerate && view === 'Notes' && periodId ? (
+                <Button variant="primary" disabled={generateNotesMutation.isPending} onClick={() => generateNotesMutation.mutate()}>
+                  {generateNotesMutation.isPending ? 'Generišem…' : 'Generiši AI nacrt Bilješki'}
+                </Button>
+              ) : null}
+            </div>
           }
         />
 
@@ -305,13 +453,50 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
               </Select>
             </Field>
           </div>
-          {view === 'BalanceSheet' && (
-            <div className="mt-2 w-full">
-              <Checkbox
-                label="Automatski reklasifikuj negativan saldo gotovine (bankovni overdraft) u kratkoročne finansijske obaveze"
-                checked={reclassifyOverdraft}
-                onChange={(checked) => setReclassifyOverdraft(checked)}
-              />
+          {isBsOrBu && (
+            <div className="mt-3 flex w-full flex-wrap items-center justify-between gap-3 border-t border-rule pt-2.5">
+              <div className="inline-flex rounded border border-rule-strong bg-ground p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormMode('official');
+                    setExpandedAop(null);
+                  }}
+                  className={`rounded px-3 py-1 font-medium transition ${
+                    formMode === 'official' ? 'bg-accent text-white' : 'text-ink-soft hover:text-ink'
+                  }`}
+                >
+                  Zvanični zakonski obrazac (DFBD / FIA / APIF)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFormMode('summary');
+                    setExpandedAop(null);
+                  }}
+                  className={`rounded px-3 py-1 font-medium transition ${
+                    formMode === 'summary' ? 'bg-accent text-white' : 'text-ink-soft hover:text-ink'
+                  }`}
+                >
+                  Analitički sažetak
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-4">
+                {formMode === 'official' && (
+                  <Checkbox
+                    label="Sakrij prazne detaljne redove"
+                    checked={hideZeroRows}
+                    onChange={(checked) => setHideZeroRows(checked)}
+                  />
+                )}
+                {view === 'BalanceSheet' && (
+                  <Checkbox
+                    label="Reklasifikuj minus po računu (overdraft) u kratkoročne obaveze"
+                    checked={reclassifyOverdraft}
+                    onChange={(checked) => setReclassifyOverdraft(checked)}
+                  />
+                )}
+              </div>
             </div>
           )}
         </Toolbar>
@@ -321,6 +506,186 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
             title="Izaberite firmu i fiskalni period"
             description="Otvorite fiskalni period i uvezite bruto bilans kako bi se izvještaj izračunao."
           />
+        ) : isBsOrBu && formMode === 'official' ? (
+          officialQuery.isLoading ? (
+            <Spinner />
+          ) : officialQuery.isError ? (
+            <div className="p-4"><ErrorNotice error={officialQuery.error} onRetry={() => officialQuery.refetch()} /></div>
+          ) : off ? (
+            <>
+              {/* Zvanično zaglavlje obrasca */}
+              <div className="space-y-2 border-b border-rule bg-ground px-4 py-3 text-xs">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <div className="font-semibold uppercase tracking-wide text-accent">{off.header.authorityName}</div>
+                    <div className="text-sm font-semibold text-ink">{off.officialFormTitle}</div>
+                    <div className="text-ink-soft">{off.header.legalBasis}</div>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {off.statementType === 'BalanceSheet' && (
+                      <Badge tone={off.isBalanced ? 'good' : 'bad'}>
+                        {off.isBalanced
+                          ? `✓ Aktiva = Pasiva (${formatDecimal(off.totalAssets)} ${off.header.currency})`
+                          : `✕ Razlika Aktiva − Pasiva: ${formatDecimal(off.balanceDifference)} ${off.header.currency}`}
+                      </Badge>
+                    )}
+                    <Badge tone={off.unmappedAccountsCount === 0 ? 'good' : 'warn'}>
+                      {off.unmappedAccountsCount === 0
+                        ? `✓ ${off.lines.length} zvaničnih AOP pozicija`
+                        : `⚠ ${off.unmappedAccountsCount} nemapiranih konta`}
+                    </Badge>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-x-4 gap-y-1 rounded border border-rule bg-surface p-2.5 sm:grid-cols-3">
+                  <div><span className="text-ink-soft">Obveznik:</span> <span className="font-medium text-ink">{off.header.tenantName}</span></div>
+                  <div><span className="text-ink-soft">JIB:</span> <span className="font-mono font-medium text-ink">{off.header.taxIdJib}</span></div>
+                  <div><span className="text-ink-soft">Matični broj (MB):</span> <span className="font-mono text-ink">{off.header.registrationNumberMb ?? '—'}</span></div>
+                  <div><span className="text-ink-soft">Šifra djelatnosti (KD):</span> <span className="font-mono text-ink">{off.header.activityCodeKd ?? '—'}</span></div>
+                  <div><span className="text-ink-soft">Sjedište / Općina:</span> <span className="text-ink">{[off.header.address, off.header.city, off.header.municipality].filter(Boolean).join(', ') || '—'}</span></div>
+                  <div><span className="text-ink-soft">Transakcijski račun:</span> <span className="font-mono text-ink">{off.header.bankAccountNumber ?? '—'}</span></div>
+                  <div><span className="text-ink-soft">Direktor:</span> <span className="text-ink">{off.header.directorName ?? '—'}</span></div>
+                  <div><span className="text-ink-soft">Certificirani računovođa:</span> <span className="text-ink">{off.header.accountantName ?? '—'}</span></div>
+                  <div><span className="text-ink-soft">Broj licence:</span> <span className="font-mono text-ink">{off.header.accountantLicenseNumber ?? '—'}</span></div>
+                </div>
+              </div>
+
+              {off.warnings && off.warnings.length > 0 && (
+                <div className="space-y-1.5 border-b border-rule bg-surface px-4 py-3">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-ink-soft">
+                    Kontrole prije zvanične predaje ({off.warnings.length})
+                  </div>
+                  {off.warnings.map((w, idx) => (
+                    <Notice
+                      key={`${w.code}-${idx}`}
+                      tone={w.severity === 'error' ? 'bad' : w.severity === 'warning' ? 'warn' : 'neutral'}
+                    >
+                      <span className="font-semibold">
+                        {w.aopCode ? `[AOP ${w.aopCode}] ` : ''}
+                        {w.title}:
+                      </span>{' '}
+                      {w.message}
+                    </Notice>
+                  ))}
+                </div>
+              )}
+
+              <Table>
+                <thead>
+                  <tr>
+                    <Th>Konta</Th>
+                    <Th>Pozicija</Th>
+                    <Th>AOP</Th>
+                    {off.hasGrossAllowanceColumns ? (
+                      <>
+                        <Th numeric>Bruto</Th>
+                        <Th numeric>Ispravka vr.</Th>
+                        <Th numeric>Neto tekuća</Th>
+                        <Th numeric>{off.header.comparePeriodLabel ?? 'Prethodna'}</Th>
+                      </>
+                    ) : (
+                      <>
+                        <Th numeric>Tekuća ({off.header.periodLabel})</Th>
+                        <Th numeric>{off.header.comparePeriodLabel ?? 'Prethodna'}</Th>
+                        {off.header.comparePeriodLabel && <Th numeric>Promjena</Th>}
+                      </>
+                    )}
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleOfficialLines.map((line) => {
+                    const isBold = line.kind === 'Subtotal' || line.kind === 'Total';
+                    const hasBreakdown = line.accounts.length > 0;
+                    const isOpen = expandedAop === line.aopCode;
+                    const isAktiva = line.section === 'AKTIVA';
+
+                    return (
+                      <Fragment key={line.aopCode}>
+                        <Tr
+                          clickable={hasBreakdown}
+                          onClick={hasBreakdown ? () => setExpandedAop(isOpen ? null : line.aopCode) : undefined}
+                          className={
+                            line.kind === 'Total'
+                              ? 'bg-accent-wash font-semibold'
+                              : line.kind === 'Subtotal'
+                                ? 'bg-surface-2 font-semibold'
+                                : ''
+                          }
+                        >
+                          <Td className="max-w-[130px] truncate font-mono text-[11px] text-ink-soft">
+                            <span title={line.accountGroupNote}>{line.accountGroupNote || '—'}</span>
+                          </Td>
+                          <Td className={isBold ? 'font-semibold' : ''}>
+                            <span style={{ paddingLeft: `${line.indentLevel * 14}px` }}>
+                              {hasBreakdown && <span className="mr-1.5 text-xs text-ink-faint">{isOpen ? '▾' : '▸'}</span>}
+                              {line.label}
+                            </span>
+                          </Td>
+                          <Td className="font-mono text-xs">{line.aopCode}</Td>
+                          {off.hasGrossAllowanceColumns ? (
+                            <>
+                              <Td numeric className={isBold ? 'font-semibold' : ''}>{isAktiva ? formatDecimal(line.grossAmount) : '—'}</Td>
+                              <Td numeric className={isBold ? 'font-semibold' : ''}>{isAktiva ? formatDecimal(line.allowanceAmount) : '—'}</Td>
+                              <Td numeric className={isBold ? 'font-semibold' : ''}>{formatDecimal(line.netAmount)}</Td>
+                              <Td numeric className={isBold ? 'font-semibold' : ''}>{line.priorAmount != null ? formatDecimal(line.priorAmount) : '—'}</Td>
+                            </>
+                          ) : (
+                            <>
+                              <Td numeric className={isBold ? 'font-semibold' : ''}>{formatDecimal(line.netAmount)}</Td>
+                              <Td numeric className={isBold ? 'font-semibold' : ''}>{line.priorAmount != null ? formatDecimal(line.priorAmount) : '—'}</Td>
+                              {off.header.comparePeriodLabel && (
+                                <Td numeric className="text-xs text-ink-soft">{formatDecimal(line.changeAmount)}</Td>
+                              )}
+                            </>
+                          )}
+                        </Tr>
+                        {isOpen &&
+                          line.accounts.map((acc) => (
+                            <Tr key={`${line.aopCode}-${acc.accountCode}`} className="bg-ground text-xs">
+                              <Td className="font-mono text-xs text-ink-faint">{acc.accountCode}</Td>
+                              <Td className="text-ink-soft">
+                                <span style={{ paddingLeft: `${(line.indentLevel + 2) * 14}px` }}>
+                                  {acc.accountName}
+                                  {canDrillDown && acc.accountCode !== 'KLASA 5/6/7' && (
+                                    <button
+                                      type="button"
+                                      className="ml-2 font-medium text-accent hover:underline"
+                                      onClick={(ev) => {
+                                        ev.stopPropagation();
+                                        setDrillTarget({
+                                          title: `${acc.accountCode} — ${acc.accountName}`,
+                                          accountPrefixes: acc.accountCode,
+                                        });
+                                      }}
+                                    >
+                                      Stavke (GL)
+                                    </button>
+                                  )}
+                                </span>
+                              </Td>
+                              <Td className="font-mono text-[11px] text-ink-faint">→ {line.aopCode}</Td>
+                              {off.hasGrossAllowanceColumns ? (
+                                <>
+                                  <Td numeric className="text-ink-soft">{isAktiva ? formatDecimal(acc.grossAmount) : '—'}</Td>
+                                  <Td numeric className="text-ink-soft">{isAktiva ? formatDecimal(acc.allowanceAmount) : '—'}</Td>
+                                  <Td numeric className="text-ink-soft">{formatDecimal(acc.netAmount)}</Td>
+                                  <Td numeric className="text-ink-soft">{formatDecimal(acc.priorAmount)}</Td>
+                                </>
+                              ) : (
+                                <>
+                                  <Td numeric className="text-ink-soft">{formatDecimal(acc.netAmount)}</Td>
+                                  <Td numeric className="text-ink-soft">{formatDecimal(acc.priorAmount)}</Td>
+                                  {off.header.comparePeriodLabel && <Td numeric>—</Td>}
+                                </>
+                              )}
+                            </Tr>
+                          ))}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </Table>
+            </>
+          ) : null
         ) : isBsOrBu ? (
           statementQuery.isLoading ? (
             <Spinner />
@@ -658,7 +1023,7 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
       <DrillDownModal
         tenantId={tenantId}
         periodId={periodId}
-        currency={st?.currency ?? 'BAM'}
+        currency={off?.header.currency ?? st?.currency ?? 'BAM'}
         target={drillTarget}
         onClose={() => setDrillTarget(null)}
       />

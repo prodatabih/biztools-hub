@@ -1237,3 +1237,82 @@ export interface LoanObligationsProjectionResult {
   annualTotalCashOutflow: number;
 }
 
+export interface OfficialStatutoryHeader {
+  tenantId: string;
+  tenantName: string;
+  taxIdJib: string;
+  registrationNumberMb?: string | null;
+  activityCodeKd?: string | null;
+  address?: string | null;
+  city?: string | null;
+  municipality?: string | null;
+  bankAccountNumber?: string | null;
+  directorName?: string | null;
+  accountantName?: string | null;
+  accountantLicenseNumber?: string | null;
+  jurisdiction: Jurisdiction;
+  sizeCategory: EntitySizeCategory;
+  currency: string;
+  fiscalPeriodId: string;
+  periodLabel: string;
+  periodStart: string;
+  periodEnd: string;
+  compareFiscalPeriodId?: string | null;
+  comparePeriodLabel?: string | null;
+  authorityName: string;
+  legalBasis: string;
+}
+
+export interface OfficialStatutoryAccount {
+  accountCode: string;
+  accountName: string;
+  grossAmount: number;
+  allowanceAmount: number;
+  netAmount: number;
+  priorAmount: number;
+}
+
+export type OfficialLineKind = 'Detail' | 'Subtotal' | 'Total' | 'OffBalance' | 'Memo';
+
+export interface OfficialStatutoryLine {
+  aopCode: string;
+  label: string;
+  accountGroupNote: string;
+  section: string;
+  kind: OfficialLineKind;
+  indentLevel: number;
+  grossAmount: number;
+  allowanceAmount: number;
+  netAmount: number;
+  priorAmount?: number | null;
+  changeAmount?: number | null;
+  changePercent?: number | null;
+  formulaExpression?: string | null;
+  excelRow?: number | null;
+  accounts: OfficialStatutoryAccount[];
+}
+
+export interface OfficialStatutoryStatementResult {
+  schemaCode: string;
+  officialFormTitle: string;
+  statementType: StatementType;
+  jurisdiction: Jurisdiction;
+  hasGrossAllowanceColumns: boolean;
+  header: OfficialStatutoryHeader;
+  lines: OfficialStatutoryLine[];
+  totalAssets?: number | null;
+  totalLiabilitiesAndEquity?: number | null;
+  balanceDifference?: number | null;
+  isBalanced: boolean;
+  overdraftReclassified: boolean;
+  overdraftReclassifiedAmount: number;
+  unclosedResultApplied: boolean;
+  unclosedNetResultAmount?: number | null;
+  compareFromOpeningBalance: boolean;
+  unmappedAccountsCount: number;
+  unmappedAccounts: UnmappedAccountItem[];
+  warnings: StatementValidationWarningItem[];
+  computedAt: string;
+}
+
+

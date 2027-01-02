@@ -17,7 +17,14 @@ public sealed record TenantHeaderDto(
     string Currency,
     EntitySizeCategory SizeCategory = EntitySizeCategory.Small,
     bool IsVatPayer = true,
-    bool IsVip = false);
+    bool IsVip = false,
+    string? RegistrationNumberMb = null,
+    string? ActivityCodeKd = null,
+    string? Municipality = null,
+    string? DirectorName = null,
+    string? AccountantName = null,
+    string? AccountantLicenseNumber = null,
+    string? BankAccountNumber = null);
 
 /// <summary>
 /// Centralna provjera prava pristupa firmi i dohvat njenih osnovnih podataka za module.

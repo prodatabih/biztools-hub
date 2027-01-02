@@ -82,7 +82,8 @@ public sealed class TenantScopeService(
             .AsNoTracking()
             .Where(x => x.Id == tenantId)
             .Select(x => new TenantHeaderDto(
-                x.Id, x.Code, x.Name, x.TaxIdJib, x.Address, x.City, x.Jurisdiction, x.Currency, x.SizeCategory, x.IsVatPayer, x.IsVip))
+                x.Id, x.Code, x.Name, x.TaxIdJib, x.Address, x.City, x.Jurisdiction, x.Currency, x.SizeCategory, x.IsVatPayer, x.IsVip,
+                x.RegistrationNumberMb, x.ActivityCodeKd, x.Municipality, x.DirectorName, x.AccountantName, x.AccountantLicenseNumber, x.BankAccountNumber))
             .FirstOrDefaultAsync(ct)
             ?? throw DomainException.NotFound("tenant.not_found", "Firma nije pronađena.");
 

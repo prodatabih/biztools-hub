@@ -95,6 +95,13 @@ public sealed class CoreDbContext(DbContextOptions<CoreDbContext> options)
             b.Property(t => t.Currency).HasMaxLength(8).IsRequired();
             b.Property(t => t.Address).HasMaxLength(300);
             b.Property(t => t.City).HasMaxLength(100);
+            b.Property(t => t.RegistrationNumberMb).HasMaxLength(32);
+            b.Property(t => t.ActivityCodeKd).HasMaxLength(16);
+            b.Property(t => t.Municipality).HasMaxLength(120);
+            b.Property(t => t.DirectorName).HasMaxLength(160);
+            b.Property(t => t.AccountantName).HasMaxLength(160);
+            b.Property(t => t.AccountantLicenseNumber).HasMaxLength(64);
+            b.Property(t => t.BankAccountNumber).HasMaxLength(64);
             b.Property(t => t.InternalNotes).HasMaxLength(2000);
             b.HasIndex(t => t.Code).IsUnique();
         });

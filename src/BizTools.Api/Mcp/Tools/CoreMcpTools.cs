@@ -127,14 +127,23 @@ public sealed class McpTenantTools(
         [Description("Valuta (podrazumijevano BAM).")] string valuta = "BAM",
         [Description("Adresa sjedišta.")] string? adresa = null,
         [Description("Grad.")] string? grad = null,
+        [Description("Matični broj (MB).")] string? maticniBroj = null,
+        [Description("Šifra djelatnosti (KD BiH, npr. 46.90).")] string? sifraDjelatnosti = null,
+        [Description("Općina / Kanton / Distrikt.")] string? opcina = null,
+        [Description("Ovlašteno lice / direktor.")] string? direktor = null,
+        [Description("Certificirani računovođa (ime i prezime).")] string? racunovodja = null,
+        [Description("Broj licence / certifikata računovođe.")] string? licencaRacunovodje = null,
+        [Description("Glavni transakcijski (žiro) račun.")] string? transakcijskiRacun = null,
         CancellationToken ct = default) =>
         runner.RunAsync("kreiraj_firmu", new { sifra, naziv, jib, jurisdikcija }, () =>
-            tenantService.CreateAsync(new SaveTenantRequest(sifra, naziv, jib, jurisdikcija, velicina, pdvObveznik, valuta, adresa, grad), 100, ct), ct);
+            tenantService.CreateAsync(new SaveTenantRequest(
+                sifra, naziv, jib, jurisdikcija, velicina, pdvObveznik, valuta, adresa, grad,
+                false, true, null, maticniBroj, sifraDjelatnosti, opcina, direktor, racunovodja, licencaRacunovodje, transakcijskiRacun), 100, ct), ct);
 
     [McpMirrors(typeof(TenantsController), nameof(TenantsController.Update))]
     [HasAnyPermission(CorePermissions.TenantsAssignedWrite, CorePermissions.TenantsAllWrite)]
     [McpServerTool(Name = "izmijeni_firmu", ReadOnly = false, Title = "Izmijeni firmu")]
-    [Description("Ažurira osnovne podatke postojeće firme. Prije poziva pokaži korisniku staro i novo stanje i traži izričitu potvrdu.")]
+    [Description("Ažurira osnovne i zakonske zaglavne podatke postojeće firme (MB, KD BiH, općina, direktor, certificirani računovođa, licenca, žiro račun). Prije poziva pokaži korisniku staro i novo stanje i traži izričitu potvrdu.")]
     public Task<string> IzmijeniFirmu(
         [Description("Identifikator firme (UUID).")] Guid firmaId,
         [Description("Šifra firme.")] string sifra,
@@ -147,9 +156,18 @@ public sealed class McpTenantTools(
         [Description("Adresa.")] string? adresa = null,
         [Description("Grad.")] string? grad = null,
         [Description("Aktivna firma.")] bool aktivna = true,
+        [Description("Matični broj (MB).")] string? maticniBroj = null,
+        [Description("Šifra djelatnosti (KD BiH, npr. 46.90).")] string? sifraDjelatnosti = null,
+        [Description("Općina / Kanton / Distrikt.")] string? opcina = null,
+        [Description("Ovlašteno lice / direktor.")] string? direktor = null,
+        [Description("Certificirani računovođa (ime i prezime).")] string? racunovodja = null,
+        [Description("Broj licence / certifikata računovođe.")] string? licencaRacunovodje = null,
+        [Description("Glavni transakcijski (žiro) račun.")] string? transakcijskiRacun = null,
         CancellationToken ct = default) =>
         runner.RunAsync("izmijeni_firmu", new { firmaId, sifra, naziv }, () =>
-            tenantService.UpdateAsync(firmaId, new SaveTenantRequest(sifra, naziv, jib, jurisdikcija, velicina, pdvObveznik, valuta, adresa, grad, false, aktivna), ct), ct);
+            tenantService.UpdateAsync(firmaId, new SaveTenantRequest(
+                sifra, naziv, jib, jurisdikcija, velicina, pdvObveznik, valuta, adresa, grad, false, aktivna, null,
+                maticniBroj, sifraDjelatnosti, opcina, direktor, racunovodja, licencaRacunovodje, transakcijskiRacun), ct), ct);
 
     [McpMirrors(typeof(TenantsController), nameof(TenantsController.GetModules))]
     [HasAnyPermission(CorePermissions.ModulesAssignedRead, CorePermissions.ModulesAllManage)]

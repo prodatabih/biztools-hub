@@ -27,4 +27,8 @@
     <PackageReference Include="QuestPDF" Version="2026.9.2" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Infrastructure\Exports\Templates\rs_2025_v4.xlsx" />
+  </ItemGroup>
+
 </Project>
