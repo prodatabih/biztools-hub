@@ -356,6 +356,14 @@ export interface ComputedStatementLine {
   accounts: AccountContributionItem[];
 }
 
+export interface StatementValidationWarningItem {
+  code: string;
+  severity: 'error' | 'warning' | 'info';
+  title: string;
+  message: string;
+  aopCode?: string | null;
+}
+
 export interface FinancialStatementResult {
   tenantId: string;
   tenantName: string;
@@ -380,6 +388,8 @@ export interface FinancialStatementResult {
   unmappedAccounts: UnmappedAccountItem[];
   lines: ComputedStatementLine[];
   computedAt: string;
+  validationWarnings?: StatementValidationWarningItem[] | null;
+  reclassifyNegativeCashOverdraft?: boolean;
 }
 
 export interface ReportSnapshotItem {
@@ -396,6 +406,21 @@ export interface ReportSnapshotItem {
   unmappedAccountsCount: number;
   createdAt: string;
   finalizedAt?: string | null;
+}
+
+export interface BulkDeletePeriodsResult {
+  deletedCount: number;
+  skippedLockedCount: number;
+  skippedBlockedCount: number;
+  deletedPeriods: Array<{
+    id: string;
+    tenantId: string;
+    label: string;
+    deletedTrialBalanceImports: number;
+    deletedLedgerEntries: number;
+    deletedSnapshots: number;
+  }>;
+  skippedMessages: string[];
 }
 
 // ─── Faza 2 tipovi ────────────────────────────────────────────────────────────────────────

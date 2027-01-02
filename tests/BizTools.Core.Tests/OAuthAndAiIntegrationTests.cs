@@ -1243,6 +1243,145 @@ public sealed class OAuthAndAiIntegrationTests(PostgresCoreWebApplicationFactory
         Assert.Contains("obrisi_period", body);
     }
 
+    [Fact]
+    public async Task BulkPeriodDelete_DraftSnapshotDelete_AndStatementAccountingControls_WorkEndToEnd()
+    {
+        var adminPassword = await EnsureAdminPasswordReadyAsync();
+        using var adminClient = factory.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            AllowAutoRedirect = false,
+            HandleCookies = true
+        });
+
+        var loginResp = await adminClient.PostAsJsonAsync("/api/v1/auth/login", new
+        {
+            email = "admin@biztools.ba",
+            password = adminPassword,
+            rememberMe = false
+        });
+        Assert.Equal(HttpStatusCode.OK, loginResp.StatusCode);
+
+        var suffix = Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
+        // Namjerno koristimo testni JIB "1234567890123" da provjerimo INVALID_JIB kontrolu
+        var tResp = await adminClient.PostAsJsonAsync("/api/v1/tenants", new
+        {
+            code = $"CTL{suffix}",
+            name = $"Kontrola Firma {suffix} d.o.o.",
+            taxIdJib = "1234567890123",
+            jurisdiction = "BrckoDistrikt",
+            sizeCategory = "Small",
+            isVatPayer = true,
+            currency = "BAM"
+        });
+        Assert.Equal(HttpStatusCode.Created, tResp.StatusCode);
+        var tenantId = (await tResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        // 1. Masovno brisanje fiskalnih perioda (otvoreni prazni + zaključani preskočeni + period sa podacima)
+        var p1Id = (await (await adminClient.PostAsJsonAsync("/api/v1/bilans/periods", new { tenantId, year = 2026, month = 1 })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var p2Id = (await (await adminClient.PostAsJsonAsync("/api/v1/bilans/periods", new { tenantId, year = 2026, month = 2 })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var pLockedId = (await (await adminClient.PostAsJsonAsync("/api/v1/bilans/periods", new { tenantId, year = 2026, month = 3 })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.OK, (await adminClient.PostAsync($"/api/v1/bilans/periods/{pLockedId}/lock", null)).StatusCode);
+
+        var bulkDelEmpty = await adminClient.PostAsJsonAsync("/api/v1/bilans/periods/bulk-delete", new
+        {
+            tenantId,
+            periodIds = new[] { p1Id, p2Id, pLockedId },
+            force = false
+        });
+        Assert.Equal(HttpStatusCode.OK, bulkDelEmpty.StatusCode);
+        var bulkDelJson = await bulkDelEmpty.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(2, bulkDelJson.GetProperty("deletedCount").GetInt32());
+        Assert.Equal(1, bulkDelJson.GetProperty("skippedLockedCount").GetInt32());
+
+        // 2. Period za Bilans stanja sa negativnom gotovinom (overdraft), kapitalom 0 i početnim stanjem
+        var pAnnualId = (await (await adminClient.PostAsJsonAsync("/api/v1/bilans/periods", new { tenantId, year = 2026, month = 0 })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        var pEmptyCompareId = (await (await adminClient.PostAsJsonAsync("/api/v1/bilans/periods", new { tenantId, year = 2025, month = 0 })).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var tbResp = await adminClient.PostAsJsonAsync("/api/v1/bilans/trial-balance/rows", new
+        {
+            tenantId,
+            fiscalPeriodId = pAnnualId,
+            fileName = "tb_overdraft.json",
+            importMode = "Cumulative",
+            rows = new[]
+            {
+                // Početno stanje: Kupci 10000 / Dobavljači 10000 (uravnoteženo); Zaključno: Kupci 12000, Gotovina -2000 (overdraft), Dobavljači 10000
+                new { accountCode = "2110", accountName = "Kupci u zemlji", openDebit = 10000m, openCredit = 0m, periodDebit = 2000m, periodCredit = 0m, closeDebit = 12000m, closeCredit = 0m },
+                new { accountCode = "2000", accountName = "Transakcijski račun - minus", openDebit = 0m, openCredit = 0m, periodDebit = 0m, periodCredit = 2000m, closeDebit = 0m, closeCredit = 2000m },
+                new { accountCode = "4320", accountName = "Dobavljači u zemlji", openDebit = 0m, openCredit = 10000m, periodDebit = 0m, periodCredit = 0m, closeDebit = 0m, closeCredit = 10000m }
+            }
+        });
+        Assert.Equal(HttpStatusCode.Created, tbResp.StatusCode);
+
+        // 2a. Izabran prazan uporedni period -> comparePeriodLabel mora biti null + upozorenje COMPARE_PERIOD_NO_DATA
+        var stEmptyCmp = await (await adminClient.GetAsync($"/api/v1/bilans/reports/statement?tenantId={tenantId}&fiscalPeriodId={pAnnualId}&statementType=BalanceSheet&compareFiscalPeriodId={pEmptyCompareId}"))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(JsonValueKind.Null, stEmptyCmp.GetProperty("comparePeriodLabel").ValueKind);
+        var warnCodesEmptyCmp = stEmptyCmp.GetProperty("validationWarnings").EnumerateArray().Select(w => w.GetProperty("code").GetString()).ToList();
+        Assert.Contains("COMPARE_PERIOD_NO_DATA", warnCodesEmptyCmp);
+        Assert.Contains("NEGATIVE_CASH_OVERDRAFT", warnCodesEmptyCmp);
+        Assert.Contains("ZERO_SHARE_CAPITAL", warnCodesEmptyCmp);
+        Assert.Contains("INVALID_JIB", warnCodesEmptyCmp);
+
+        // 2b. Bez izabranog uporednog perioda -> automatski koristi Početno stanje + overdraft reklasifikacija čuva ravnotežu
+        var stReclass = await (await adminClient.GetAsync($"/api/v1/bilans/reports/statement?tenantId={tenantId}&fiscalPeriodId={pAnnualId}&statementType=BalanceSheet&reclassifyOverdraft=true"))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Početno stanje", stReclass.GetProperty("comparePeriodLabel").GetString());
+        Assert.True(stReclass.GetProperty("isStatementBalanced").GetBoolean());
+        Assert.Equal(12000m, stReclass.GetProperty("totalAssets").GetDecimal());
+        Assert.Equal(12000m, stReclass.GetProperty("totalLiabilitiesAndEquity").GetDecimal());
+        var cashLine = stReclass.GetProperty("lines").EnumerateArray().First(l => l.GetProperty("aopCode").GetString() == "010");
+        var liabLine = stReclass.GetProperty("lines").EnumerateArray().First(l => l.GetProperty("aopCode").GetString() == "111");
+        Assert.Equal(0m, cashLine.GetProperty("currentAmount").GetDecimal());
+        Assert.Equal(2000m, liabLine.GetProperty("currentAmount").GetDecimal());
+        var warnCodesReclass = stReclass.GetProperty("validationWarnings").EnumerateArray().Select(w => w.GetProperty("code").GetString()).ToList();
+        Assert.Contains("OVERDRAFT_RECLASSIFIED", warnCodesReclass);
+        Assert.Contains("COMPARE_FROM_OPENING_BALANCE", warnCodesReclass);
+
+        // 3. Snimanje nacrta, izvoz PDF/XLSX, brisanje nacrta, te blokada brisanja finalizovanog izvještaja
+        var draft1Resp = await adminClient.PostAsJsonAsync("/api/v1/bilans/reports/snapshots", new
+        {
+            tenantId,
+            fiscalPeriodId = pAnnualId,
+            statementType = "BalanceSheet",
+            reclassifyNegativeCashOverdraft = true
+        });
+        Assert.Equal(HttpStatusCode.Created, draft1Resp.StatusCode);
+        var draft1Id = (await draft1Resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+
+        var pdfResp = await adminClient.GetAsync($"/api/v1/bilans/reports/snapshots/{draft1Id}/export/pdf");
+        Assert.Equal(HttpStatusCode.OK, pdfResp.StatusCode);
+        Assert.True((await pdfResp.Content.ReadAsByteArrayAsync()).Length > 500);
+
+        var xlsxResp = await adminClient.GetAsync($"/api/v1/bilans/reports/snapshots/{draft1Id}/export/xlsx");
+        Assert.Equal(HttpStatusCode.OK, xlsxResp.StatusCode);
+        Assert.True((await xlsxResp.Content.ReadAsByteArrayAsync()).Length > 500);
+
+        var delDraftResp = await adminClient.DeleteAsync($"/api/v1/bilans/reports/snapshots/{draft1Id}");
+        Assert.Equal(HttpStatusCode.OK, delDraftResp.StatusCode);
+
+        // Finalizovani izvještaj se NE smije obrisati (412 PreconditionFailed)
+        var draft2Resp = await adminClient.PostAsJsonAsync("/api/v1/bilans/reports/snapshots", new
+        {
+            tenantId,
+            fiscalPeriodId = pAnnualId,
+            statementType = "BalanceSheet"
+        });
+        var draft2Id = (await draft2Resp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.OK, (await adminClient.PostAsync($"/api/v1/bilans/reports/snapshots/{draft2Id}/finalize", null)).StatusCode);
+
+        var delFinalizedResp = await adminClient.DeleteAsync($"/api/v1/bilans/reports/snapshots/{draft2Id}");
+        Assert.Equal(HttpStatusCode.PreconditionFailed, delFinalizedResp.StatusCode);
+
+        // 4. Provjera MCP pariteta za nove alate
+        var mcpTokenResp = await adminClient.PostAsJsonAsync("/api/v1/mcp/tokens", new { name = "Token BulkAndDraft Test" });
+        var plainToken = (await mcpTokenResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("plaintextToken").GetString()!;
+        var mcpList = await SendMcpListToolsAsync(adminClient, plainToken);
+        var mcpBody = await mcpList.Content.ReadAsStringAsync();
+        Assert.Contains("obrisi_periode_masovno", mcpBody);
+        Assert.Contains("obrisi_nacrt_izvjestaja", mcpBody);
+    }
+
     private async Task<string> EnsureAdminPasswordReadyAsync()
     {
         using var client = factory.CreateClient(new WebApplicationFactoryClientOptions

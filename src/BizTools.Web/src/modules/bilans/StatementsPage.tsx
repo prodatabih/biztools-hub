@@ -21,6 +21,7 @@ import {
   Button,
   Card,
   CardHeader,
+  Checkbox,
   ConfirmDialog,
   EmptyState,
   ErrorNotice,
@@ -56,16 +57,19 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
 
   const [periodId, setPeriodId] = useState('');
   const [comparePeriodId, setComparePeriodId] = useState('');
+  const [reclassifyOverdraft, setReclassifyOverdraft] = useState(false);
   const [view, setView] = useState<ReportView>('BalanceSheet');
   const [expandedAop, setExpandedAop] = useState<string | null>(null);
   const [drillTarget, setDrillTarget] = useState<DrillDownTarget | null>(null);
   const [notesDraftText, setNotesDraftText] = useState('');
   const [notice, setNotice] = useState<{ tone: 'good' | 'bad'; text: string } | null>(null);
   const [finalizeTarget, setFinalizeTarget] = useState<ReportSnapshotItem | null>(null);
+  const [deleteSnapshotTarget, setDeleteSnapshotTarget] = useState<ReportSnapshotItem | null>(null);
 
   useEffect(() => {
     setPeriodId('');
     setComparePeriodId('');
+    setReclassifyOverdraft(false);
     setExpandedAop(null);
     setNotice(null);
   }, [tenantId]);
@@ -80,7 +84,7 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
     if (periodsQuery.data && periodsQuery.data.length > 0) {
       if (!periodsQuery.data.some((p) => p.id === periodId)) {
         setPeriodId(periodsQuery.data[0].id);
-        setComparePeriodId(periodsQuery.data[1]?.id ?? '');
+        setComparePeriodId('');
       }
     } else if (periodsQuery.isFetched) {
       setPeriodId('');
@@ -96,11 +100,12 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
       : '';
 
   const statementQuery = useQuery({
-    queryKey: ['statement', tenantId, tenantJurisdiction, validPeriodId, compareParam, view],
+    queryKey: ['statement', tenantId, tenantJurisdiction, validPeriodId, compareParam, view, reclassifyOverdraft],
     enabled: Boolean(tenantId && validPeriodId && isBsOrBu),
     queryFn: () => {
       const qs = new URLSearchParams({ tenantId, fiscalPeriodId: validPeriodId, statementType: view });
       if (compareParam) qs.set('compareFiscalPeriodId', compareParam);
+      if (view === 'BalanceSheet' && reclassifyOverdraft) qs.set('reclassifyOverdraft', 'true');
       return apiFetch<FinancialStatementResult>(`/api/v1/bilans/reports/statement?${qs.toString()}`);
     },
   });
@@ -155,6 +160,7 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
           fiscalPeriodId: periodId,
           statementType: view as StatementType,
           compareFiscalPeriodId: compareParam || null,
+          reclassifyNegativeCashOverdraft: view === 'BalanceSheet' ? reclassifyOverdraft : null,
         }),
       }),
     onSuccess: (snap) => {
@@ -174,6 +180,25 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
     onError: (err) => {
       setNotice({ tone: 'bad', text: err instanceof ApiError ? err.message : 'Finalizacija nije uspjela.' });
       setFinalizeTarget(null);
+    },
+  });
+
+  const deleteSnapshotMutation = useMutation({
+    mutationFn: (id: string) =>
+      apiFetch<{ version: number; statementType: StatementType }>(`/api/v1/bilans/reports/snapshots/${id}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['snapshots', tenantId, validPeriodId] });
+      setDeleteSnapshotTarget(null);
+      setNotice({
+        tone: 'good',
+        text: `✓ Nacrt izvještaja (${res.statementType === 'BalanceSheet' ? 'Bilans stanja' : 'Bilans uspjeha'} v${res.version}) je obrisan.`,
+      });
+    },
+    onError: (err) => {
+      setDeleteSnapshotTarget(null);
+      setNotice({ tone: 'bad', text: err instanceof ApiError ? err.message : 'Brisanje nacrta nije uspjelo.' });
     },
   });
 
@@ -253,7 +278,7 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
 
             <Field label="Uporedni / prethodni period" htmlFor="st-compare">
               <Select id="st-compare" value={comparePeriodId} onChange={(e) => setComparePeriodId(e.target.value)}>
-                <option value="">Bez poređenja</option>
+                <option value="">Bez poređenja (početno stanje za BS)</option>
                 {periodsQuery.data
                   ?.filter((p) => p.id !== periodId)
                   .map((p) => (
@@ -280,6 +305,15 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
               </Select>
             </Field>
           </div>
+          {view === 'BalanceSheet' && (
+            <div className="mt-2 w-full">
+              <Checkbox
+                label="Automatski reklasifikuj negativan saldo gotovine (bankovni overdraft) u kratkoročne finansijske obaveze"
+                checked={reclassifyOverdraft}
+                onChange={(checked) => setReclassifyOverdraft(checked)}
+              />
+            </div>
+          )}
         </Toolbar>
 
         {!periodId ? (
@@ -311,6 +345,26 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
                   </Badge>
                 </div>
               </div>
+
+              {st.validationWarnings && st.validationWarnings.length > 0 && (
+                <div className="space-y-1.5 border-b border-rule bg-surface px-4 py-3">
+                  <div className="text-xs font-semibold uppercase tracking-wide text-ink-soft">
+                    Pred-predajne računovodstvene i tehničke kontrole ({st.validationWarnings.length})
+                  </div>
+                  {st.validationWarnings.map((w, idx) => (
+                    <Notice
+                      key={`${w.code}-${idx}`}
+                      tone={w.severity === 'error' ? 'bad' : w.severity === 'warning' ? 'warn' : 'neutral'}
+                    >
+                      <span className="font-semibold">
+                        {w.aopCode ? `[AOP ${w.aopCode}] ` : ''}
+                        {w.title}:
+                      </span>{' '}
+                      {w.message}
+                    </Notice>
+                  ))}
+                </div>
+              )}
 
               <Table>
                 <thead>
@@ -569,6 +623,9 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
                       {snap.status === 'Draft' && canApprove && (
                         <Button variant="secondary" onClick={() => setFinalizeTarget(snap)}>Finalizuj</Button>
                       )}
+                      {snap.status === 'Draft' && canGenerate && (
+                        <Button variant="ghost" onClick={() => setDeleteSnapshotTarget(snap)}>Obriši</Button>
+                      )}
                     </div>
                   </Td>
                 </Tr>
@@ -586,6 +643,16 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
         busy={finalizeMutation.isPending}
         onCancel={() => setFinalizeTarget(null)}
         onConfirm={() => finalizeTarget && finalizeMutation.mutate(finalizeTarget.id)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(deleteSnapshotTarget)}
+        title="Brisanje sačuvanog nacrta"
+        message={`Da li ste sigurni da želite trajno obrisati nacrt v${deleteSnapshotTarget?.version} (${deleteSnapshotTarget?.statementType === 'BalanceSheet' ? 'Bilans stanja' : 'Bilans uspjeha'})?`}
+        confirmLabel="Obriši nacrt"
+        busy={deleteSnapshotMutation.isPending}
+        onCancel={() => setDeleteSnapshotTarget(null)}
+        onConfirm={() => deleteSnapshotTarget && deleteSnapshotMutation.mutate(deleteSnapshotTarget.id)}
       />
 
       <DrillDownModal

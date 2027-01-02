@@ -30,6 +30,13 @@ public sealed record ComputedStatementLineDto(
     decimal? ChangePercent,
     IReadOnlyList<AccountContributionDto> Accounts);
 
+public sealed record StatementValidationWarningDto(
+    string Code,
+    string Severity, // "error" | "warning" | "info"
+    string Title,
+    string Message,
+    string? AopCode = null);
+
 public sealed record FinancialStatementResult(
     Guid TenantId,
     string TenantName,
@@ -53,7 +60,9 @@ public sealed record FinancialStatementResult(
     int UnmappedAccountsCount,
     IReadOnlyList<UnmappedAccountDto> UnmappedAccounts,
     IReadOnlyList<ComputedStatementLineDto> Lines,
-    DateTimeOffset ComputedAt);
+    DateTimeOffset ComputedAt,
+    IReadOnlyList<StatementValidationWarningDto>? ValidationWarnings = null,
+    bool ReclassifyNegativeCashOverdraft = false);
 
 public sealed record ReportSnapshotDto(
     Guid Id,
@@ -70,11 +79,19 @@ public sealed record ReportSnapshotDto(
     DateTimeOffset CreatedAt,
     DateTimeOffset? FinalizedAt);
 
+public sealed record DeleteReportSnapshotResultDto(
+    Guid Id,
+    Guid TenantId,
+    string PeriodLabel,
+    StatementType StatementType,
+    int Version);
+
 public sealed record GenerateSnapshotRequest(
     Guid TenantId,
     Guid FiscalPeriodId,
     StatementType StatementType,
-    Guid? CompareFiscalPeriodId = null);
+    Guid? CompareFiscalPeriodId = null,
+    bool? ReclassifyNegativeCashOverdraft = null);
 
 /// <summary>
 /// Deterministički obračun finansijskih izvještaja (Bilans stanja i Bilans uspjeha) bez AI matematike.
@@ -94,11 +111,29 @@ public sealed class AccountingEngineService(
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
-    public async Task<FinancialStatementResult> ComputeStatementAsync(
+    private static readonly System.Globalization.NumberFormatInfo BosnianNumberFormat = new()
+    {
+        NumberDecimalSeparator = ",",
+        NumberGroupSeparator = ".",
+        NumberDecimalDigits = 2,
+        NumberGroupSizes = [3],
+        NumberNegativePattern = 1
+    };
+
+    public Task<FinancialStatementResult> ComputeStatementAsync(
         Guid tenantId,
         Guid fiscalPeriodId,
         StatementType statementType,
         Guid? compareFiscalPeriodId = null,
+        CancellationToken ct = default) =>
+        ComputeStatementAsync(tenantId, fiscalPeriodId, statementType, compareFiscalPeriodId, null, ct);
+
+    public async Task<FinancialStatementResult> ComputeStatementAsync(
+        Guid tenantId,
+        Guid fiscalPeriodId,
+        StatementType statementType,
+        Guid? compareFiscalPeriodId,
+        bool? reclassifyOverdraft,
         CancellationToken ct = default)
     {
         if (!await tenantScope.CanAccessTenantAsync(tenantId, ct))
@@ -149,6 +184,11 @@ public sealed class AccountingEngineService(
             .ToListAsync(ct);
 
         List<TrialBalanceLine>? compareLines = null;
+        Guid? effectiveComparePeriodId = null;
+        string? effectiveComparePeriodLabel = null;
+        var compareMissingData = false;
+        var compareFromOpeningBalance = false;
+
         if (comparePeriod is not null)
         {
             var cmpImport = await db.TrialBalanceImports.AsNoTracking()
@@ -158,8 +198,36 @@ public sealed class AccountingEngineService(
                 compareLines = await db.TrialBalanceLines.AsNoTracking()
                     .Where(l => l.ImportId == cmpImport.Id)
                     .ToListAsync(ct);
+                effectiveComparePeriodId = comparePeriod.Id;
+                effectiveComparePeriodLabel = comparePeriod.DisplayLabel;
+            }
+            else
+            {
+                compareMissingData = true;
             }
         }
+        else if (statementType == StatementType.BalanceSheet &&
+                 currentLines.Any(l => l.OpenDebit != 0m || l.OpenCredit != 0m))
+        {
+            // Standardna računovodstvena praksa: za Bilans stanja početno stanje tekuće godine predstavlja uporednu kolonu prethodne godine
+            compareLines = currentLines.Select(l => new TrialBalanceLine
+            {
+                Id = l.Id,
+                ImportId = l.ImportId,
+                TenantId = l.TenantId,
+                FiscalPeriodId = l.FiscalPeriodId,
+                AccountCode = l.AccountCode,
+                AccountName = l.AccountName,
+                CloseDebit = l.OpenDebit,
+                CloseCredit = l.OpenCredit
+            }).ToList();
+            effectiveComparePeriodLabel = "Početno stanje";
+            compareFromOpeningBalance = true;
+        }
+
+        // Odredi da li je uključena reklasifikacija negativne gotovine (overdrafta) u kratkoročne finansijske obaveze
+        var effectiveReclassifyOverdraft = reclassifyOverdraft
+            ?? await ResolvePolicyReclassifyOverdraftAsync(tenantId, period.Year, ct);
 
         var approvedMappings = await db.AccountMappings.AsNoTracking()
             .Where(m => m.SchemaId == schema.Id &&
@@ -173,17 +241,28 @@ public sealed class AccountingEngineService(
         if (statementType == StatementType.BalanceSheet)
         {
             currentNetCarryOver = await ComputeIncomeStatementNetProfitAsync(tenantId, effectiveJurisdiction, currentLines, ct);
-            if (compareLines is not null)
+            if (compareLines is not null && !compareFromOpeningBalance)
                 compareNetCarryOver = await ComputeIncomeStatementNetProfitAsync(tenantId, effectiveJurisdiction, compareLines, ct);
         }
 
-        var (currentValues, currentBreakdown) = EvaluateSchema(schemaLines, currentLines, approvedMappings, tenantId, currentNetCarryOver);
+        var cashAopCode = effectiveJurisdiction == Jurisdiction.RS ? "012" : "010";
+        const string shortTermFinLiabAopCode = "111";
+        var enableOverdraftReclass = statementType == StatementType.BalanceSheet && effectiveReclassifyOverdraft;
+
+        var (currentValues, currentBreakdown, currentOverdrafts) = EvaluateSchema(
+            schemaLines, currentLines, approvedMappings, tenantId, currentNetCarryOver,
+            enableOverdraftReclass ? cashAopCode : null,
+            enableOverdraftReclass ? shortTermFinLiabAopCode : null);
+
         Dictionary<string, decimal>? compareValues = null;
         Dictionary<string, List<(string Code, string Name, decimal Amount)>>? compareBreakdown = null;
 
         if (compareLines is not null)
         {
-            (compareValues, compareBreakdown) = EvaluateSchema(schemaLines, compareLines, approvedMappings, tenantId, compareNetCarryOver);
+            (compareValues, compareBreakdown, _) = EvaluateSchema(
+                schemaLines, compareLines, approvedMappings, tenantId, compareNetCarryOver,
+                enableOverdraftReclass ? cashAopCode : null,
+                enableOverdraftReclass ? shortTermFinLiabAopCode : null);
         }
 
         // Izračunaj nemapirana konta sa saldom ≠ 0 preko BS + BU šema
@@ -227,14 +306,30 @@ public sealed class AccountingEngineService(
             }
         }
 
+        var warnings = BuildValidationWarnings(
+            tenant,
+            statementType,
+            currentValues,
+            totalAssets,
+            balanceDiff,
+            isStatementBalanced,
+            unmapped.Count,
+            comparePeriod,
+            compareMissingData,
+            compareFromOpeningBalance,
+            cashAopCode,
+            shortTermFinLiabAopCode,
+            currentOverdrafts);
+
         return new FinancialStatementResult(
             tenant.Id, tenant.Name, tenant.TaxIdJib, tenant.Jurisdiction, tenant.Currency,
             period.Id, period.DisplayLabel,
-            comparePeriod?.Id, comparePeriod?.DisplayLabel,
+            effectiveComparePeriodId, effectiveComparePeriodLabel,
             schema.Id, schema.Code, schema.Name, statementType,
             currentImport.IsBalanced, isStatementBalanced,
             totalAssets, totalLiabEq, balanceDiff, currentNetCarryOver,
-            unmapped.Count, unmapped, computedLines, DateTimeOffset.UtcNow);
+            unmapped.Count, unmapped, computedLines, DateTimeOffset.UtcNow,
+            warnings, effectiveReclassifyOverdraft);
     }
 
     public async Task<IReadOnlyList<ReportSnapshotDto>> ListSnapshotsAsync(
@@ -264,7 +359,8 @@ public sealed class AccountingEngineService(
         CancellationToken ct = default)
     {
         var computed = await ComputeStatementAsync(
-            request.TenantId, request.FiscalPeriodId, request.StatementType, request.CompareFiscalPeriodId, ct);
+            request.TenantId, request.FiscalPeriodId, request.StatementType,
+            request.CompareFiscalPeriodId, request.ReclassifyNegativeCashOverdraft, ct);
 
         var lastVersion = await db.ReportSnapshots
             .Where(s => s.TenantId == request.TenantId &&
@@ -276,7 +372,7 @@ public sealed class AccountingEngineService(
         {
             TenantId = request.TenantId,
             FiscalPeriodId = request.FiscalPeriodId,
-            CompareFiscalPeriodId = request.CompareFiscalPeriodId,
+            CompareFiscalPeriodId = computed.CompareFiscalPeriodId,
             SchemaId = computed.SchemaId,
             StatementType = request.StatementType,
             Version = lastVersion + 1,
@@ -292,7 +388,7 @@ public sealed class AccountingEngineService(
         await db.SaveChangesAsync(ct);
 
         await audit.LogAsync("ReportSnapshot", snapshot.Id.ToString(), "DraftCreated", request.TenantId,
-            changes: new { snapshot.StatementType, snapshot.Version, snapshot.IsBalanced, snapshot.UnmappedAccountsCount }, ct: ct);
+            changes: new { snapshot.StatementType, snapshot.Version, snapshot.IsBalanced, snapshot.UnmappedAccountsCount, computed.ReclassifyNegativeCashOverdraft }, ct: ct);
 
         snapshot.FiscalPeriod = new FiscalPeriod { Year = 0, Month = 0 };
         var periodLabel = computed.PeriodLabel;
@@ -301,6 +397,34 @@ public sealed class AccountingEngineService(
             snapshot.CompareFiscalPeriodId, snapshot.SchemaId, snapshot.StatementType,
             snapshot.Version, snapshot.Status, snapshot.IsBalanced, snapshot.UnmappedAccountsCount,
             snapshot.CreatedAt, snapshot.FinalizedAt);
+    }
+
+    public async Task<DeleteReportSnapshotResultDto> DeleteSnapshotAsync(Guid snapshotId, CancellationToken ct = default)
+    {
+        var snapshot = await db.ReportSnapshots
+            .Include(s => s.FiscalPeriod)
+            .FirstOrDefaultAsync(s => s.Id == snapshotId, ct)
+            ?? throw DomainException.NotFound("SNAPSHOT_NOT_FOUND", "Izvještaj nije pronađen.");
+
+        if (!await tenantScope.CanAccessTenantAsync(snapshot.TenantId, ct))
+            throw DomainException.NotFound("SNAPSHOT_NOT_FOUND", "Izvještaj nije pronađen.");
+
+        if (snapshot.Status == ReportSnapshotStatus.Finalized)
+            throw DomainException.PreconditionFailed("SNAPSHOT_FINALIZED_IMMUTABLE",
+                "Finalizovani zakonski izvještaj je nepromjenjiv i ne može se obrisati.");
+
+        var periodLabel = snapshot.FiscalPeriod?.DisplayLabel ?? string.Empty;
+        var tenantId = snapshot.TenantId;
+        var statementType = snapshot.StatementType;
+        var version = snapshot.Version;
+
+        db.ReportSnapshots.Remove(snapshot);
+        await db.SaveChangesAsync(ct);
+
+        await audit.LogAsync("ReportSnapshot", snapshotId.ToString(), "DraftDeleted", tenantId,
+            changes: new { statementType, version, period = periodLabel }, ct: ct);
+
+        return new DeleteReportSnapshotResultDto(snapshotId, tenantId, periodLabel, statementType, version);
     }
 
     public async Task<ReportSnapshotDto> FinalizeSnapshotAsync(Guid snapshotId, CancellationToken ct = default)
@@ -316,9 +440,22 @@ public sealed class AccountingEngineService(
         if (snapshot.Status == ReportSnapshotStatus.Finalized)
             return ToSnapshotDto(snapshot);
 
+        bool? priorReclassifyOverdraft = null;
+        try
+        {
+            var prev = JsonSerializer.Deserialize<FinancialStatementResult>(snapshot.DataJson, JsonOpts);
+            if (prev is not null)
+                priorReclassifyOverdraft = prev.ReclassifyNegativeCashOverdraft;
+        }
+        catch
+        {
+            // Ako stari nacrt nema polje, koristi se podrazumijevana politika
+        }
+
         // Ponovni deterministički obračun da finalizacija garantuje aktuelnu tačnost
         var fresh = await ComputeStatementAsync(
-            snapshot.TenantId, snapshot.FiscalPeriodId, snapshot.StatementType, snapshot.CompareFiscalPeriodId, ct);
+            snapshot.TenantId, snapshot.FiscalPeriodId, snapshot.StatementType,
+            snapshot.CompareFiscalPeriodId, priorReclassifyOverdraft, ct);
 
         // Specifikacija 4.2: Blokiraj finalizaciju ako postoje nemapirana konta ili neravnoteža!
         if (!fresh.IsTrialBalanceBalanced)
@@ -395,6 +532,139 @@ public sealed class AccountingEngineService(
         throw DomainException.Validation("EXPORT_FORMAT_INVALID", "Podržani formati izvoza su 'xlsx', 'pdf', 'xml' i 'json'.");
     }
 
+    private async Task<bool> ResolvePolicyReclassifyOverdraftAsync(Guid tenantId, int fiscalYear, CancellationToken ct)
+    {
+        var policy = await db.AccountingPolicies.AsNoTracking()
+            .Where(p => p.TenantId == tenantId && p.FiscalYear == fiscalYear)
+            .OrderByDescending(p => p.Status == PolicyStatus.Approved)
+            .ThenByDescending(p => p.Version)
+            .FirstOrDefaultAsync(ct);
+
+        if (policy is null || string.IsNullOrWhiteSpace(policy.ExtractedRulesJson))
+            return false;
+
+        try
+        {
+            using var doc = JsonDocument.Parse(policy.ExtractedRulesJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("reclassifyNegativeCashOverdraft", out var prop) &&
+                prop.ValueKind == JsonValueKind.True)
+            {
+                return true;
+            }
+        }
+        catch
+        {
+            // Ignoriši nevažeći JSON u pravilima politike
+        }
+        return false;
+    }
+
+    private static IReadOnlyList<StatementValidationWarningDto> BuildValidationWarnings(
+        TenantHeaderDto tenant,
+        StatementType statementType,
+        Dictionary<string, decimal> currentValues,
+        decimal? totalAssets,
+        decimal? balanceDiff,
+        bool isStatementBalanced,
+        int unmappedCount,
+        FiscalPeriod? requestedComparePeriod,
+        bool compareMissingData,
+        bool compareFromOpeningBalance,
+        string cashAopCode,
+        string shortTermFinLiabAopCode,
+        List<(string Code, string Name, decimal Amount)> reclassifiedOverdrafts)
+    {
+        var list = new List<StatementValidationWarningDto>();
+
+        if (!isStatementBalanced && statementType == StatementType.BalanceSheet)
+        {
+            list.Add(new StatementValidationWarningDto(
+                "BALANCE_MISMATCH",
+                "error",
+                "Bilans stanja nije u ravnoteži",
+                $"Razlika Aktiva - Pasiva iznosi {FormatBosnian(balanceDiff ?? 0m)} {tenant.Currency}. Provjerite ravnotežu bruto bilansa i mapiranje konta."));
+        }
+
+        if (unmappedCount > 0)
+        {
+            list.Add(new StatementValidationWarningDto(
+                "UNMAPPED_ACCOUNTS",
+                "error",
+                $"Nemapirana konta ({unmappedCount})",
+                $"Postoji {unmappedCount} konta sa saldom različitim od nule koja nisu mapirana na AOP pozicije. Finalizacija je blokirana dok se sva konta ne mapiraju."));
+        }
+
+        if (compareMissingData && requestedComparePeriod is not null)
+        {
+            list.Add(new StatementValidationWarningDto(
+                "COMPARE_PERIOD_NO_DATA",
+                "warning",
+                "Uporedni period nema bruto bilans",
+                $"Za odabrani uporedni period „{requestedComparePeriod.DisplayLabel}“ nije uvezen bruto bilans, pa uporedna kolona nije prikazana."));
+        }
+        else if (compareFromOpeningBalance)
+        {
+            list.Add(new StatementValidationWarningDto(
+                "COMPARE_FROM_OPENING_BALANCE",
+                "info",
+                "Uporedna kolona iz početnog stanja",
+                "Pošto nije izabran poseban prethodni period, uporedna kolona Bilansa stanja izračunata je iz početnog stanja tekućeg perioda."));
+        }
+
+        if (statementType == StatementType.BalanceSheet)
+        {
+            if (reclassifiedOverdrafts.Count > 0)
+            {
+                var totalReclassified = reclassifiedOverdrafts.Sum(x => x.Amount);
+                var accList = string.Join(", ", reclassifiedOverdrafts.Select(x => $"{x.Code} ({FormatBosnian(x.Amount)} {tenant.Currency})"));
+                list.Add(new StatementValidationWarningDto(
+                    "OVERDRAFT_RECLASSIFIED",
+                    "info",
+                    "Bankovni minus (overdraft) reklasifikovan u kratkoročne obaveze",
+                    $"Ukupno {FormatBosnian(totalReclassified)} {tenant.Currency} sa računa {accList} prebačeno je iz gotovine (AOP {cashAopCode}) u kratkoročne finansijske obaveze (AOP {shortTermFinLiabAopCode}). Ravnoteža Aktiva = Pasiva je očuvana.",
+                    shortTermFinLiabAopCode));
+            }
+            else if (currentValues.TryGetValue(cashAopCode, out var cashAmount) && cashAmount < 0m)
+            {
+                list.Add(new StatementValidationWarningDto(
+                    "NEGATIVE_CASH_OVERDRAFT",
+                    "warning",
+                    "Negativan saldo gotovine (bankovni overdraft)",
+                    $"Gotovina i gotovinski ekvivalenti iznose {FormatBosnian(cashAmount)} {tenant.Currency}. U bilansu stanja negativna gotovina ukazuje na dozvoljeni minus po transakcijskom računu koji treba preknjižiti ili reklasifikovati u kratkoročne finansijske obaveze (AOP {shortTermFinLiabAopCode}).",
+                    cashAopCode));
+            }
+
+            if ((totalAssets ?? 0m) != 0m && currentValues.TryGetValue("102", out var shareCapital) && shareCapital == 0m)
+            {
+                list.Add(new StatementValidationWarningDto(
+                    "ZERO_SHARE_CAPITAL",
+                    "warning",
+                    "Osnovni kapital iznosi 0,00",
+                    $"Osnovni kapital je 0,00 {tenant.Currency}. Za d.o.o. i druga pravna lica sa upisanim kapitalom provjerite početno stanje i knjiženja na grupi konta 30* prije predaje izvještaja.",
+                    "102"));
+            }
+        }
+
+        var jib = (tenant.TaxIdJib ?? string.Empty).Trim();
+        var isValidBihJib = jib.Length == 13 &&
+                            jib.All(char.IsDigit) &&
+                            jib.StartsWith('4') &&
+                            jib is not ("4000000000000" or "4444444444444");
+        if (!isValidBihJib)
+        {
+            list.Add(new StatementValidationWarningDto(
+                "INVALID_JIB",
+                "warning",
+                "Provjerite JIB firme",
+                $"Upisani JIB („{(string.IsNullOrEmpty(jib) ? "prazno" : jib)}“) nije standardni 13-cifreni BiH JIB pravnog lica (počinje cifrom 4). Ažurirajte podatke firme prije zvanične predaje."));
+        }
+
+        return list;
+    }
+
+    private static string FormatBosnian(decimal value) => value.ToString("#,##0.00", BosnianNumberFormat);
+
     private async Task<decimal> ComputeIncomeStatementNetProfitAsync(
         Guid tenantId,
         Jurisdiction jurisdiction,
@@ -418,7 +688,7 @@ public sealed class AccountingEngineService(
                         (m.TenantId == null || m.TenantId == tenantId))
             .ToListAsync(ct);
 
-        var (values, _) = EvaluateSchema(buLines, lines, buMappings, tenantId, null);
+        var (values, _, _) = EvaluateSchema(buLines, lines, buMappings, tenantId, null, null, null);
 
         var netProfitLine = buLines.FirstOrDefault(l => l.Section == "NETO_DOBIT");
         var netLossLine = buLines.FirstOrDefault(l => l.Section == "NETO_GUBITAK");
@@ -431,16 +701,24 @@ public sealed class AccountingEngineService(
 
     private static (
         Dictionary<string, decimal> Values,
-        Dictionary<string, List<(string Code, string Name, decimal Amount)>> Breakdown) EvaluateSchema(
+        Dictionary<string, List<(string Code, string Name, decimal Amount)>> Breakdown,
+        List<(string Code, string Name, decimal Amount)> ReclassifiedOverdrafts) EvaluateSchema(
         IReadOnlyList<ReportSchemaLine> schemaLines,
         IReadOnlyList<TrialBalanceLine> tbLines,
         IReadOnlyList<AccountMapping> approvedMappings,
         Guid tenantId,
-        decimal? netProfitCarryOver)
+        decimal? netProfitCarryOver,
+        string? overdraftCashAopCode,
+        string? overdraftLiabilityAopCode)
     {
         var values = new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase);
         var breakdown = new Dictionary<string, List<(string Code, string Name, decimal Amount)>>(StringComparer.OrdinalIgnoreCase);
+        var reclassifiedOverdrafts = new List<(string Code, string Name, decimal Amount)>();
         var lineById = schemaLines.ToDictionary(l => l.Id);
+        var canReclassifyOverdraft = !string.IsNullOrWhiteSpace(overdraftCashAopCode) &&
+                                     !string.IsNullOrWhiteSpace(overdraftLiabilityAopCode) &&
+                                     schemaLines.Any(l => string.Equals(l.AopCode, overdraftCashAopCode, StringComparison.OrdinalIgnoreCase)) &&
+                                     schemaLines.Any(l => string.Equals(l.AopCode, overdraftLiabilityAopCode, StringComparison.OrdinalIgnoreCase));
 
         foreach (var sl in schemaLines)
         {
@@ -470,6 +748,17 @@ public sealed class AccountingEngineService(
             amount = Math.Round(amount, 2);
             if (amount == 0m) continue;
 
+            if (canReclassifyOverdraft &&
+                string.Equals(targetLine.AopCode, overdraftCashAopCode, StringComparison.OrdinalIgnoreCase) &&
+                amount < 0m)
+            {
+                var absAmount = Math.Abs(amount);
+                values[overdraftLiabilityAopCode!] = Math.Round(values[overdraftLiabilityAopCode!] + absAmount, 2);
+                breakdown[overdraftLiabilityAopCode!].Add((tb.AccountCode, $"{tb.AccountName} (overdraft reklasifikacija)", absAmount));
+                reclassifiedOverdrafts.Add((tb.AccountCode, tb.AccountName, absAmount));
+                continue;
+            }
+
             values[targetLine.AopCode] = Math.Round(values[targetLine.AopCode] + amount, 2);
             breakdown[targetLine.AopCode].Add((tb.AccountCode, tb.AccountName, amount));
         }
@@ -494,7 +783,7 @@ public sealed class AccountingEngineService(
             }
         }
 
-        return (values, breakdown);
+        return (values, breakdown, reclassifiedOverdrafts);
     }
 
     private static IReadOnlyList<AccountContributionDto> MergeBreakdowns(

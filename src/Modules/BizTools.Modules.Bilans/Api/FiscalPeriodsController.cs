@@ -70,4 +70,13 @@ public sealed class FiscalPeriodsController(FiscalPeriodService periods) : Contr
     {
         return Ok(await periods.DeleteAsync(id, force, reason, ct));
     }
+
+    [HttpPost("bulk-delete")]
+    [HasPermission(BilansPermissions.PeriodsAssignedLock)]
+    public async Task<ActionResult<BulkDeleteFiscalPeriodsResultDto>> DeleteBulk(
+        [FromBody] BulkDeleteFiscalPeriodsRequest request,
+        CancellationToken ct = default)
+    {
+        return Ok(await periods.DeleteBulkAsync(request, ct));
+    }
 }

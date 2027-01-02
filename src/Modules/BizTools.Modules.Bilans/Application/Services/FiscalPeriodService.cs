@@ -39,6 +39,17 @@ public sealed record DeleteFiscalPeriodResultDto(
     int DeletedTrialBalanceImports,
     int DeletedLedgerEntries,
     int DeletedSnapshots);
+public sealed record BulkDeleteFiscalPeriodsRequest(
+    Guid TenantId,
+    IReadOnlyList<Guid> PeriodIds,
+    bool Force = false,
+    string? Reason = null);
+public sealed record BulkDeleteFiscalPeriodsResultDto(
+    int DeletedCount,
+    int SkippedLockedCount,
+    int SkippedBlockedCount,
+    IReadOnlyList<DeleteFiscalPeriodResultDto> DeletedPeriods,
+    IReadOnlyList<string> SkippedMessages);
 
 /// <summary>
 /// Upravljanje fiskalnim periodima klijenata (otvaranje, zaključavanje i otključavanje uz obavezno obrazloženje).
@@ -349,6 +360,202 @@ public sealed class FiscalPeriodService(
             changes: new { label, force, tbCount, ledgerCount, snapshotCount, notesCount }, ct: ct);
 
         return new DeleteFiscalPeriodResultDto(periodId, tenantId, label, tbCount, ledgerCount, snapshotCount);
+    }
+
+    public async Task<BulkDeleteFiscalPeriodsResultDto> DeleteBulkAsync(
+        BulkDeleteFiscalPeriodsRequest request,
+        CancellationToken ct = default)
+    {
+        if (!await tenantScope.CanAccessTenantAsync(request.TenantId, ct))
+            throw DomainException.NotFound("TENANT_NOT_FOUND", "Firma nije pronađena.");
+
+        var distinctIds = request.PeriodIds?
+            .Where(id => id != Guid.Empty)
+            .Distinct()
+            .ToList() ?? [];
+
+        if (distinctIds.Count == 0)
+            throw DomainException.Validation("PERIOD_IDS_REQUIRED", "Odaberite najmanje jedan fiskalni period za brisanje.");
+
+        if (distinctIds.Count > 60)
+            throw DomainException.Validation("PERIOD_BULK_LIMIT", "Istovremeno je moguće obrisati najviše 60 fiskalnih perioda.");
+
+        var periods = await db.FiscalPeriods
+            .Where(p => p.TenantId == request.TenantId && distinctIds.Contains(p.Id))
+            .OrderByDescending(p => p.Year)
+            .ThenByDescending(p => p.Month)
+            .ToListAsync(ct);
+
+        if (periods.Count == 0)
+            throw DomainException.NotFound("PERIOD_NOT_FOUND", "Odabrani fiskalni periodi nisu pronađeni.");
+
+        var foundIds = periods.Select(p => p.Id).ToList();
+
+        var activeJobPeriodIds = (await db.ImportJobs.AsNoTracking()
+            .Where(j => j.TenantId == request.TenantId &&
+                        foundIds.Contains(j.FiscalPeriodId) &&
+                        (j.Status == "Queued" || j.Status == "Running"))
+            .Select(j => j.FiscalPeriodId)
+            .Distinct()
+            .ToListAsync(ct))
+            .ToHashSet();
+
+        var finalizedSnapshotPeriodIds = (await db.ReportSnapshots.AsNoTracking()
+            .Where(s => s.TenantId == request.TenantId &&
+                        foundIds.Contains(s.FiscalPeriodId) &&
+                        s.Status == ReportSnapshotStatus.Finalized)
+            .Select(s => s.FiscalPeriodId)
+            .Distinct()
+            .ToListAsync(ct))
+            .ToHashSet();
+
+        var deletable = new List<FiscalPeriod>();
+        var skippedMessages = new List<string>();
+        var skippedLocked = 0;
+        var skippedBlocked = 0;
+
+        foreach (var p in periods)
+        {
+            if (p.Status == FiscalPeriodStatus.Locked)
+            {
+                skippedLocked++;
+                skippedMessages.Add($"Period „{p.DisplayLabel}“ je zaključan i preskočen je.");
+                continue;
+            }
+            if (activeJobPeriodIds.Contains(p.Id))
+            {
+                skippedBlocked++;
+                skippedMessages.Add($"Za period „{p.DisplayLabel}“ je u toku uvoz podataka i preskočen je.");
+                continue;
+            }
+            if (finalizedSnapshotPeriodIds.Contains(p.Id))
+            {
+                skippedBlocked++;
+                skippedMessages.Add($"Period „{p.DisplayLabel}“ sadrži finalizovane zakonske izvještaje i ne može se obrisati.");
+                continue;
+            }
+            deletable.Add(p);
+        }
+
+        if (deletable.Count == 0)
+        {
+            throw DomainException.PreconditionFailed("PERIODS_CANNOT_BE_DELETED",
+                string.Join(" ", skippedMessages));
+        }
+
+        var deletableIds = deletable.Select(p => p.Id).ToList();
+
+        var tbCounts = await db.TrialBalanceImports.AsNoTracking()
+            .Where(i => i.TenantId == request.TenantId && deletableIds.Contains(i.FiscalPeriodId))
+            .GroupBy(i => i.FiscalPeriodId)
+            .Select(g => new { g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
+
+        var ledgerCounts = await db.LedgerEntries.AsNoTracking()
+            .Where(e => e.TenantId == request.TenantId && deletableIds.Contains(e.FiscalPeriodId))
+            .GroupBy(e => e.FiscalPeriodId)
+            .Select(g => new { g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
+
+        var snapshotCounts = await db.ReportSnapshots.AsNoTracking()
+            .Where(s => s.TenantId == request.TenantId && deletableIds.Contains(s.FiscalPeriodId))
+            .GroupBy(s => s.FiscalPeriodId)
+            .Select(g => new { g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
+
+        var notesCounts = await db.FinancialNotes.AsNoTracking()
+            .Where(n => n.TenantId == request.TenantId && deletableIds.Contains(n.FiscalPeriodId))
+            .GroupBy(n => n.FiscalPeriodId)
+            .Select(g => new { g.Key, Count = g.Count() })
+            .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
+
+        var totalTb = tbCounts.Values.Sum();
+        var totalLedger = ledgerCounts.Values.Sum();
+        var totalSnapshots = snapshotCounts.Values.Sum();
+        var totalNotes = notesCounts.Values.Sum();
+        var hasData = totalTb > 0 || totalLedger > 0 || totalSnapshots > 0 || totalNotes > 0;
+        var cleanReason = request.Reason?.Trim();
+
+        if (hasData)
+        {
+            var dataLabels = deletable
+                .Where(p => tbCounts.GetValueOrDefault(p.Id) > 0 ||
+                            ledgerCounts.GetValueOrDefault(p.Id) > 0 ||
+                            snapshotCounts.GetValueOrDefault(p.Id) > 0 ||
+                            notesCounts.GetValueOrDefault(p.Id) > 0)
+                .Select(p => p.DisplayLabel)
+                .ToList();
+
+            var parts = new List<string>();
+            if (totalLedger > 0) parts.Add($"{totalLedger:N0} knjiženja");
+            if (totalTb > 0) parts.Add($"{totalTb} uvoza bruto bilansa");
+            if (totalSnapshots > 0) parts.Add($"{totalSnapshots} nacrta izvještaja");
+            if (totalNotes > 0) parts.Add($"{totalNotes} nacrta bilješki");
+            var dataSummary = string.Join(", ", parts);
+
+            if (!request.Force)
+            {
+                throw DomainException.Conflict("PERIODS_HAVE_DATA",
+                    $"Odabrani periodi ({string.Join(", ", dataLabels)}) sadrže podatke ({dataSummary}). Da biste ih obrisali zajedno sa svim podacima, potvrdite brisanje uz obrazloženje.");
+            }
+
+            if (string.IsNullOrWhiteSpace(cleanReason) || cleanReason.Length < 5)
+            {
+                throw DomainException.Validation("DELETE_REASON_REQUIRED",
+                    "Za brisanje perioda koji sadrže podatke obavezno je obrazloženje (najmanje 5 znakova).");
+            }
+        }
+
+        // Set-based čišćenje pomoćnih tabela (skalabilno za milione knjiženja)
+        await db.ImportJobs
+            .Where(j => j.TenantId == request.TenantId && deletableIds.Contains(j.FiscalPeriodId))
+            .ExecuteDeleteAsync(ct);
+
+        await db.ReportSnapshots
+            .Where(s => s.TenantId == request.TenantId &&
+                        s.CompareFiscalPeriodId.HasValue &&
+                        deletableIds.Contains(s.CompareFiscalPeriodId.Value))
+            .ExecuteUpdateAsync(s => s.SetProperty(x => x.CompareFiscalPeriodId, (Guid?)null), ct);
+
+        if (totalLedger > 0)
+        {
+            await db.LedgerEntries
+                .Where(e => e.TenantId == request.TenantId && deletableIds.Contains(e.FiscalPeriodId))
+                .ExecuteDeleteAsync(ct);
+        }
+
+        var deletedResults = deletable.Select(p => new DeleteFiscalPeriodResultDto(
+            p.Id,
+            p.TenantId,
+            p.DisplayLabel,
+            tbCounts.GetValueOrDefault(p.Id),
+            ledgerCounts.GetValueOrDefault(p.Id),
+            snapshotCounts.GetValueOrDefault(p.Id))).ToList();
+
+        db.FiscalPeriods.RemoveRange(deletable);
+        await db.SaveChangesAsync(ct);
+
+        await audit.LogAsync("FiscalPeriod", request.TenantId.ToString(), "BulkDeleted", request.TenantId,
+            reason: string.IsNullOrWhiteSpace(cleanReason) ? null : cleanReason,
+            changes: new
+            {
+                deletedCount = deletedResults.Count,
+                skippedLocked,
+                skippedBlocked,
+                labels = deletedResults.Select(x => x.Label).ToList(),
+                force = request.Force,
+                totalTb,
+                totalLedger,
+                totalSnapshots,
+                totalNotes
+            }, ct: ct);
+
+        return new BulkDeleteFiscalPeriodsResultDto(
+            deletedResults.Count,
+            skippedLocked,
+            skippedBlocked,
+            deletedResults,
+            skippedMessages);
     }
 
     private static FiscalPeriodDto ToDto(FiscalPeriod p) => new(

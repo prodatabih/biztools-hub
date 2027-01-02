@@ -21,9 +21,10 @@ public sealed class ReportsController(AccountingEngineService engine) : Controll
         [FromQuery] Guid fiscalPeriodId,
         [FromQuery] StatementType statementType,
         [FromQuery] Guid? compareFiscalPeriodId = null,
+        [FromQuery] bool? reclassifyOverdraft = null,
         CancellationToken ct = default)
     {
-        return Ok(await engine.ComputeStatementAsync(tenantId, fiscalPeriodId, statementType, compareFiscalPeriodId, ct));
+        return Ok(await engine.ComputeStatementAsync(tenantId, fiscalPeriodId, statementType, compareFiscalPeriodId, reclassifyOverdraft, ct));
     }
 
     [HttpGet("snapshots")]
@@ -44,6 +45,13 @@ public sealed class ReportsController(AccountingEngineService engine) : Controll
     {
         var snapshot = await engine.CreateDraftSnapshotAsync(request, ct);
         return Created(string.Empty, snapshot);
+    }
+
+    [HttpDelete("snapshots/{snapshotId:guid}")]
+    [HasPermission(BilansPermissions.ReportsAssignedGenerate)]
+    public async Task<ActionResult<DeleteReportSnapshotResultDto>> DeleteSnapshot(Guid snapshotId, CancellationToken ct = default)
+    {
+        return Ok(await engine.DeleteSnapshotAsync(snapshotId, ct));
     }
 
     [HttpPost("snapshots/{snapshotId:guid}/finalize")]

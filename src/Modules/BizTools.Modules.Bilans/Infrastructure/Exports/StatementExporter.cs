@@ -15,7 +15,14 @@ namespace BizTools.Modules.Bilans.Infrastructure.Exports;
 /// </summary>
 public sealed class StatementExporter : IStatementExporter
 {
-    private static readonly CultureInfo BosnianCulture = CultureInfo.GetCultureInfo("bs-Latn-BA");
+    private static readonly NumberFormatInfo BosnianNumberFormat = new()
+    {
+        NumberDecimalSeparator = ",",
+        NumberGroupSeparator = ".",
+        NumberDecimalDigits = 2,
+        NumberGroupSizes = [3],
+        NumberNegativePattern = 1
+    };
 
     static StatementExporter()
     {
@@ -26,6 +33,7 @@ public sealed class StatementExporter : IStatementExporter
     {
         using var wb = new XLWorkbook();
         var ws = wb.Worksheets.Add(statement.StatementType == StatementType.BalanceSheet ? "Bilans stanja" : "Bilans uspjeha");
+        var hasCompare = statement.ComparePeriodLabel is not null && statement.Lines.Any(l => l.CompareAmount.HasValue);
 
         // Zaglavlje dokumenta
         ws.Cell(1, 1).Value = statement.SchemaName;
@@ -34,20 +42,22 @@ public sealed class StatementExporter : IStatementExporter
 
         ws.Cell(2, 1).Value = $"Firma: {statement.TenantName} (JIB: {statement.TenantJib})";
         ws.Cell(3, 1).Value = $"Period: {statement.PeriodLabel}" +
-                              (statement.ComparePeriodLabel is not null ? $" | Uporedni period: {statement.ComparePeriodLabel}" : "") +
+                              (hasCompare ? $" | Uporedni: {statement.ComparePeriodLabel}" : "") +
                               $" | Status: {statusLabel} | Valuta: {statement.Currency}";
 
         var headerRow = 5;
         ws.Cell(headerRow, 1).Value = "AOP";
         ws.Cell(headerRow, 2).Value = "Pozicija";
         ws.Cell(headerRow, 3).Value = $"Tekući period ({statement.PeriodLabel})";
-        ws.Cell(headerRow, 4).Value = statement.ComparePeriodLabel is not null
-            ? $"Uporedni period ({statement.ComparePeriodLabel})"
-            : "Uporedni period";
-        ws.Cell(headerRow, 5).Value = "Promjena";
-        ws.Cell(headerRow, 6).Value = "Promjena (%)";
+        var colCount = hasCompare ? 6 : 3;
+        if (hasCompare)
+        {
+            ws.Cell(headerRow, 4).Value = $"Uporedni ({statement.ComparePeriodLabel})";
+            ws.Cell(headerRow, 5).Value = "Promjena";
+            ws.Cell(headerRow, 6).Value = "Promjena (%)";
+        }
 
-        var headerRange = ws.Range(headerRow, 1, headerRow, 6);
+        var headerRange = ws.Range(headerRow, 1, headerRow, colCount);
         headerRange.Style.Font.Bold = true;
         headerRange.Style.Fill.BackgroundColor = XLColor.FromHtml("#e2edef");
         headerRange.Style.Border.BottomBorder = XLBorderStyleValues.Medium;
@@ -71,32 +81,36 @@ public sealed class StatementExporter : IStatementExporter
             else
                 ws.Cell(rowIdx, 3).Value = line.CurrentAmount;
 
-            if (line.CompareAmount.HasValue)
-            {
-                var excelFormulaD = TryBuildExcelFormula(line.FormulaExpression, "D", rowByAop);
-                if (excelFormulaD is not null)
-                    ws.Cell(rowIdx, 4).FormulaA1 = excelFormulaD;
-                else
-                    ws.Cell(rowIdx, 4).Value = line.CompareAmount.Value;
-
-                ws.Cell(rowIdx, 5).FormulaA1 = $"=C{rowIdx}-D{rowIdx}";
-                ws.Cell(rowIdx, 6).FormulaA1 = $"=IF(D{rowIdx}=0,\"n/a\",(C{rowIdx}-D{rowIdx})/ABS(D{rowIdx}))";
-                ws.Cell(rowIdx, 6).Style.NumberFormat.Format = "0%";
-            }
-            else
-            {
-                ws.Cell(rowIdx, 4).Value = "—";
-                ws.Cell(rowIdx, 5).Value = "—";
-                ws.Cell(rowIdx, 6).Value = "—";
-            }
-
             ws.Cell(rowIdx, 3).Style.NumberFormat.Format = "#,##0.00";
-            ws.Cell(rowIdx, 4).Style.NumberFormat.Format = "#,##0.00";
-            ws.Cell(rowIdx, 5).Style.NumberFormat.Format = "#,##0.00";
+
+            if (hasCompare)
+            {
+                if (line.CompareAmount.HasValue)
+                {
+                    var excelFormulaD = TryBuildExcelFormula(line.FormulaExpression, "D", rowByAop);
+                    if (excelFormulaD is not null)
+                        ws.Cell(rowIdx, 4).FormulaA1 = excelFormulaD;
+                    else
+                        ws.Cell(rowIdx, 4).Value = line.CompareAmount.Value;
+
+                    ws.Cell(rowIdx, 5).FormulaA1 = $"=C{rowIdx}-D{rowIdx}";
+                    ws.Cell(rowIdx, 6).FormulaA1 = $"=IF(D{rowIdx}=0,\"n/a\",(C{rowIdx}-D{rowIdx})/ABS(D{rowIdx}))";
+                    ws.Cell(rowIdx, 6).Style.NumberFormat.Format = "0%";
+                }
+                else
+                {
+                    ws.Cell(rowIdx, 4).Value = "—";
+                    ws.Cell(rowIdx, 5).Value = "—";
+                    ws.Cell(rowIdx, 6).Value = "—";
+                }
+
+                ws.Cell(rowIdx, 4).Style.NumberFormat.Format = "#,##0.00";
+                ws.Cell(rowIdx, 5).Style.NumberFormat.Format = "#,##0.00";
+            }
 
             if (line.LineType is SchemaLineType.Subtotal or SchemaLineType.Total)
             {
-                var rRange = ws.Range(rowIdx, 1, rowIdx, 6);
+                var rRange = ws.Range(rowIdx, 1, rowIdx, colCount);
                 rRange.Style.Font.Bold = true;
                 rRange.Style.Fill.BackgroundColor = line.LineType == SchemaLineType.Total
                     ? XLColor.FromHtml("#edf2f2")
@@ -109,6 +123,39 @@ public sealed class StatementExporter : IStatementExporter
         ws.Columns().AdjustToContents();
         ws.Column(2).Width = Math.Max(ws.Column(2).Width, 48);
 
+        // Poseban list sa pred-predajnim računovodstvenim kontrolama
+        if (statement.ValidationWarnings is { Count: > 0 } warnings)
+        {
+            var ctrlWs = wb.Worksheets.Add("Kontrole");
+            ctrlWs.Cell(1, 1).Value = "Pred-predajne računovodstvene i tehničke kontrole";
+            ctrlWs.Cell(1, 1).Style.Font.Bold = true;
+            ctrlWs.Cell(1, 1).Style.Font.FontSize = 12;
+
+            ctrlWs.Cell(3, 1).Value = "Nivo";
+            ctrlWs.Cell(3, 2).Value = "AOP";
+            ctrlWs.Cell(3, 3).Value = "Kontrola";
+            ctrlWs.Cell(3, 4).Value = "Napomena";
+            ctrlWs.Range(3, 1, 3, 4).Style.Font.Bold = true;
+            ctrlWs.Range(3, 1, 3, 4).Style.Fill.BackgroundColor = XLColor.FromHtml("#e2edef");
+
+            var cRow = 4;
+            foreach (var w in warnings)
+            {
+                ctrlWs.Cell(cRow, 1).Value = w.Severity switch
+                {
+                    "error" => "GREŠKA",
+                    "warning" => "UPOZORENJE",
+                    _ => "NAPOMENA"
+                };
+                ctrlWs.Cell(cRow, 2).Value = w.AopCode ?? "—";
+                ctrlWs.Cell(cRow, 3).Value = w.Title;
+                ctrlWs.Cell(cRow, 4).Value = w.Message;
+                cRow++;
+            }
+            ctrlWs.Columns().AdjustToContents();
+            ctrlWs.Column(4).Width = Math.Min(Math.Max(ctrlWs.Column(4).Width, 65), 110);
+        }
+
         using var ms = new MemoryStream();
         wb.SaveAs(ms);
         return ms.ToArray();
@@ -116,6 +163,11 @@ public sealed class StatementExporter : IStatementExporter
 
     public byte[] ExportPdf(FinancialStatementResult statement, string statusLabel)
     {
+        var hasCompare = statement.ComparePeriodLabel is not null && statement.Lines.Any(l => l.CompareAmount.HasValue);
+        var displayBadge = string.Equals(statusLabel, "NACRT", StringComparison.OrdinalIgnoreCase)
+            ? "RADNI NACRT"
+            : statusLabel;
+
         var doc = Document.Create(container =>
         {
             container.Page(page =>
@@ -134,82 +186,109 @@ public sealed class StatementExporter : IStatementExporter
                             c.Item().Text(statement.SchemaName).Bold().FontSize(13).FontColor("#0d5a66");
                             c.Item().Text($"{statement.TenantName} · JIB: {statement.TenantJib}").FontSize(9).FontColor("#4c5f62");
                         });
-                        row.ConstantItem(110).AlignRight().Border(1).BorderColor("#d8e1e2").Background("#f4f7f7").Padding(4)
-                            .AlignCenter().Text(statusLabel).Bold().FontSize(8).FontColor("#0a464f");
+                        row.ConstantItem(120).AlignRight().Border(1).BorderColor("#d8e1e2").Background("#f4f7f7").Padding(4)
+                            .AlignCenter().Text(displayBadge).Bold().FontSize(8).FontColor("#0a464f");
                     });
                     col.Item().PaddingTop(4).Text(
                         $"Period: {statement.PeriodLabel}" +
-                        (statement.ComparePeriodLabel is not null ? $"   |   Uporedni: {statement.ComparePeriodLabel}" : "") +
+                        (hasCompare ? $"   |   Uporedni: {statement.ComparePeriodLabel}" : "") +
                         $"   |   Valuta: {statement.Currency}   |   Generisano: {statement.ComputedAt:dd.MM.yyyy. HH:mm}")
                         .FontSize(8).FontColor("#4c5f62");
                     col.Item().PaddingVertical(6).LineHorizontal(1).LineColor("#b9c7c9");
                 });
 
-                page.Content().Table(table =>
+                page.Content().Column(content =>
                 {
-                    table.ColumnsDefinition(cols =>
+                    content.Item().Table(table =>
                     {
-                        cols.ConstantColumn(36); // AOP
-                        cols.RelativeColumn(4);  // Pozicija
-                        cols.RelativeColumn(1.5f); // Tekući
-                        cols.RelativeColumn(1.5f); // Uporedni
-                        cols.RelativeColumn(1.3f); // Promjena
+                        table.ColumnsDefinition(cols =>
+                        {
+                            cols.ConstantColumn(36); // AOP
+                            cols.RelativeColumn(hasCompare ? 4 : 5.5f); // Pozicija
+                            cols.RelativeColumn(1.5f); // Tekući
+                            if (hasCompare)
+                            {
+                                cols.RelativeColumn(1.5f); // Uporedni
+                                cols.RelativeColumn(1.3f); // Promjena
+                            }
+                        });
+
+                        table.Header(header =>
+                        {
+                            IContainer HeaderCell(IContainer c) =>
+                                c.Background("#edf2f2").BorderBottom(1).BorderColor("#b9c7c9").Padding(4);
+
+                            header.Cell().Element(HeaderCell).Text("AOP").Bold().FontSize(8);
+                            header.Cell().Element(HeaderCell).Text("Pozicija").Bold().FontSize(8);
+                            header.Cell().Element(HeaderCell).AlignRight().Text("Tekući").Bold().FontSize(8);
+                            if (hasCompare)
+                            {
+                                header.Cell().Element(HeaderCell).AlignRight().Text(statement.ComparePeriodLabel ?? "Uporedni").Bold().FontSize(8);
+                                header.Cell().Element(HeaderCell).AlignRight().Text("Promjena").Bold().FontSize(8);
+                            }
+                        });
+
+                        foreach (var line in statement.Lines)
+                        {
+                            var isHighlight = line.LineType is SchemaLineType.Subtotal or SchemaLineType.Total;
+                            var bg = line.LineType == SchemaLineType.Total ? "#e2edef"
+                                : line.LineType == SchemaLineType.Subtotal ? "#f4f7f7"
+                                : "#ffffff";
+
+                            IContainer DataCell(IContainer c) =>
+                                c.Background(bg).BorderBottom(0.5f).BorderColor("#d8e1e2").PaddingVertical(3).PaddingHorizontal(4);
+
+                            var labelText = new string(' ', line.IndentLevel * 3) + line.Label;
+
+                            table.Cell().Element(DataCell).Text(t =>
+                            {
+                                var span = t.Span(line.AopCode).FontSize(8);
+                                if (isHighlight) span.Bold();
+                            });
+
+                            table.Cell().Element(DataCell).Text(t =>
+                            {
+                                var span = t.Span(labelText).FontSize(8.5f);
+                                if (isHighlight) span.Bold();
+                            });
+
+                            table.Cell().Element(DataCell).AlignRight().Text(t =>
+                            {
+                                var span = t.Span(FormatBosnian(line.CurrentAmount)).FontSize(8.5f);
+                                if (isHighlight) span.Bold();
+                            });
+
+                            if (hasCompare)
+                            {
+                                table.Cell().Element(DataCell).AlignRight().Text(t =>
+                                {
+                                    var txt = line.CompareAmount.HasValue ? FormatBosnian(line.CompareAmount.Value) : "—";
+                                    var span = t.Span(txt).FontSize(8.5f);
+                                    if (isHighlight) span.Bold();
+                                });
+
+                                table.Cell().Element(DataCell).AlignRight().Text(t =>
+                                {
+                                    var txt = line.ChangeAmount.HasValue ? FormatBosnian(line.ChangeAmount.Value) : "—";
+                                    var span = t.Span(txt).FontSize(8.5f);
+                                    if (isHighlight) span.Bold();
+                                });
+                            }
+                        }
                     });
 
-                    table.Header(header =>
+                    if (statement.ValidationWarnings is { Count: > 0 } warnings)
                     {
-                        IContainer HeaderCell(IContainer c) =>
-                            c.Background("#edf2f2").BorderBottom(1).BorderColor("#b9c7c9").Padding(4);
-
-                        header.Cell().Element(HeaderCell).Text("AOP").Bold().FontSize(8);
-                        header.Cell().Element(HeaderCell).Text("Pozicija").Bold().FontSize(8);
-                        header.Cell().Element(HeaderCell).AlignRight().Text("Tekući").Bold().FontSize(8);
-                        header.Cell().Element(HeaderCell).AlignRight().Text("Uporedni").Bold().FontSize(8);
-                        header.Cell().Element(HeaderCell).AlignRight().Text("Promjena").Bold().FontSize(8);
-                    });
-
-                    foreach (var line in statement.Lines)
-                    {
-                        var isHighlight = line.LineType is SchemaLineType.Subtotal or SchemaLineType.Total;
-                        var bg = line.LineType == SchemaLineType.Total ? "#e2edef"
-                            : line.LineType == SchemaLineType.Subtotal ? "#f4f7f7"
-                            : "#ffffff";
-
-                        IContainer DataCell(IContainer c) =>
-                            c.Background(bg).BorderBottom(0.5f).BorderColor("#d8e1e2").PaddingVertical(3).PaddingHorizontal(4);
-
-                        var labelText = new string(' ', line.IndentLevel * 3) + line.Label;
-
-                        table.Cell().Element(DataCell).Text(t =>
+                        content.Item().PaddingTop(10).Border(0.75f).BorderColor("#d8e1e2").Background("#fafcfc").Padding(8).Column(wCol =>
                         {
-                            var span = t.Span(line.AopCode).FontSize(8);
-                            if (isHighlight) span.Bold();
-                        });
-
-                        table.Cell().Element(DataCell).Text(t =>
-                        {
-                            var span = t.Span(labelText).FontSize(8.5f);
-                            if (isHighlight) span.Bold();
-                        });
-
-                        table.Cell().Element(DataCell).AlignRight().Text(t =>
-                        {
-                            var span = t.Span(FormatBosnian(line.CurrentAmount)).FontSize(8.5f);
-                            if (isHighlight) span.Bold();
-                        });
-
-                        table.Cell().Element(DataCell).AlignRight().Text(t =>
-                        {
-                            var txt = line.CompareAmount.HasValue ? FormatBosnian(line.CompareAmount.Value) : "—";
-                            var span = t.Span(txt).FontSize(8.5f);
-                            if (isHighlight) span.Bold();
-                        });
-
-                        table.Cell().Element(DataCell).AlignRight().Text(t =>
-                        {
-                            var txt = line.ChangeAmount.HasValue ? FormatBosnian(line.ChangeAmount.Value) : "—";
-                            var span = t.Span(txt).FontSize(8.5f);
-                            if (isHighlight) span.Bold();
+                            wCol.Item().Text("Pred-predajne računovodstvene i tehničke kontrole").Bold().FontSize(8.5f).FontColor("#0a464f");
+                            foreach (var w in warnings)
+                            {
+                                var color = w.Severity == "error" ? "#9e3227" : w.Severity == "warning" ? "#8a5a00" : "#4c5f62";
+                                var prefix = w.Severity == "error" ? "[GREŠKA]" : w.Severity == "warning" ? "[UPOZORENJE]" : "[NAPOMENA]";
+                                var aopTag = !string.IsNullOrWhiteSpace(w.AopCode) ? $" (AOP {w.AopCode})" : "";
+                                wCol.Item().PaddingTop(3).Text($"{prefix}{aopTag} {w.Title}: {w.Message}").FontSize(7.5f).FontColor(color);
+                            }
                         });
                     }
                 });
@@ -221,9 +300,9 @@ public sealed class StatementExporter : IStatementExporter
                     {
                         var balanceNote = statement.StatementType == StatementType.BalanceSheet
                             ? (statement.IsStatementBalanced
-                                ? "[OK] Ravnoteža potvrđena: Aktiva = Pasiva"
+                                ? "[OK] Ravnoteža potvrđena: Aktiva = Pasiva — BizTools OS"
                                 : $"[UPOZORENJE] Razlika Aktiva - Pasiva = {FormatBosnian(statement.BalanceDifference ?? 0m)}")
-                            : "Deterministički obračun — FinIzv";
+                            : "Deterministički obračun — BizTools OS";
 
                         row.RelativeItem().Text(balanceNote).FontSize(8).FontColor(statement.IsStatementBalanced ? "#256b4b" : "#9e3227");
                         row.ConstantItem(80).AlignRight().Text(t =>
@@ -241,7 +320,7 @@ public sealed class StatementExporter : IStatementExporter
         return doc.GeneratePdf();
     }
 
-    private static string FormatBosnian(decimal value) => value.ToString("#,##0.00", BosnianCulture);
+    private static string FormatBosnian(decimal value) => value.ToString("#,##0.00", BosnianNumberFormat);
 
     /// <summary>
     /// Pretvara jednostavne determinističke AOP formule (SUM(002..007), 001+008, 201-204) u Excel formule.

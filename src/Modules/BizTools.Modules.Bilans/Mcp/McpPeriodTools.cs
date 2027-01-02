@@ -82,4 +82,17 @@ public sealed class McpPeriodTools(IMcpToolRunner runner, FiscalPeriodService pe
         CancellationToken ct = default) =>
         runner.RunAsync("obrisi_period", new { periodId, prinudno, obrazlozenje },
             () => periods.DeleteAsync(periodId, prinudno, obrazlozenje, ct), ct);
+
+    [McpMirrors(typeof(FiscalPeriodsController), nameof(FiscalPeriodsController.DeleteBulk))]
+    [HasPermission(BilansPermissions.PeriodsAssignedLock)]
+    [McpServerTool(Name = "obrisi_periode_masovno", ReadOnly = false, Destructive = true, Title = "Masovno brisanje fiskalnih perioda")]
+    [Description("Briše više odabranih otvorenih fiskalnih perioda odjednom. Zaključani periodi i periodi sa finalizovanim izvještajima se preskaču. Ako neki period sadrži uvezene podatke, potrebno je prinudno=true i obrazlozenje (min. 5 znakova). UVIJEK prikaži listu perioda i traži izričitu potvrdu korisnika prije brisanja.")]
+    public Task<string> ObrisiPeriodeMasovno(
+        [Description("Id firme (GUID).")] Guid firmaId,
+        [Description("Lista Id-eva fiskalnih perioda (GUID) za brisanje.")] Guid[] periodIds,
+        [Description("Ako je true, briše i periode koji sadrže uvezene podatke (obavezno obrazloženje).")] bool prinudno = false,
+        [Description("Obrazloženje masovnog brisanja (obavezno min. 5 znakova kada neki period sadrži podatke).")] string? obrazlozenje = null,
+        CancellationToken ct = default) =>
+        runner.RunAsync("obrisi_periode_masovno", new { firmaId, periodIds, prinudno, obrazlozenje },
+            () => periods.DeleteBulkAsync(new BulkDeleteFiscalPeriodsRequest(firmaId, periodIds, prinudno, obrazlozenje), ct), ct);
 }

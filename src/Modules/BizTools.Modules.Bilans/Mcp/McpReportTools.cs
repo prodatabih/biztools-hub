@@ -18,15 +18,16 @@ public sealed class McpReportTools(IMcpToolRunner runner, AccountingEngineServic
     [McpMirrors(typeof(ReportsController), nameof(ReportsController.Compute))]
     [HasPermission(BilansPermissions.ReportsAssignedRead)]
     [McpServerTool(Name = "finansijski_izvjestaj", ReadOnly = true, Title = "Finansijski izvještaj")]
-    [Description("Deterministički izračunava Bilans stanja (BalanceSheet) ili Bilans uspjeha (IncomeStatement) za firmu i period, sa opcionim uporednim periodom, provjerom ravnoteže Aktiva=Pasiva i razradom po kontima u valuti firme.")]
+    [Description("Deterministički izračunava Bilans stanja (BalanceSheet) ili Bilans uspjeha (IncomeStatement) za firmu i period, sa opcionim uporednim periodom, provjerom ravnoteže Aktiva=Pasiva, pred-predajnim upozorenjima i razradom po kontima u valuti firme.")]
     public Task<string> FinansijskiIzvjestaj(
         [Description("Id firme (GUID).")] Guid firmaId,
         [Description("Id fiskalnog perioda (GUID).")] Guid periodId,
         [Description("Tip izvještaja: BalanceSheet ili IncomeStatement.")] StatementType tipIzvjestaja,
         [Description("Opcioni Id uporednog perioda (GUID).")] Guid? uporedniPeriodId = null,
+        [Description("Ako je true, negativan saldo bankovnih računa (overdraft) reklasifikuje iz gotovine u kratkoročne finansijske obaveze.")] bool? reklasifikujMinusGotovine = null,
         CancellationToken ct = default) =>
-        runner.RunAsync("finansijski_izvjestaj", new { firmaId, periodId, tipIzvjestaja, uporedniPeriodId },
-            () => engine.ComputeStatementAsync(firmaId, periodId, tipIzvjestaja, uporedniPeriodId, ct), ct);
+        runner.RunAsync("finansijski_izvjestaj", new { firmaId, periodId, tipIzvjestaja, uporedniPeriodId, reklasifikujMinusGotovine },
+            () => engine.ComputeStatementAsync(firmaId, periodId, tipIzvjestaja, uporedniPeriodId, reklasifikujMinusGotovine, ct), ct);
 
     [McpMirrors(typeof(ReportsController), nameof(ReportsController.ListSnapshots))]
     [HasPermission(BilansPermissions.ReportsAssignedRead)]
@@ -48,9 +49,19 @@ public sealed class McpReportTools(IMcpToolRunner runner, AccountingEngineServic
         [Description("Id fiskalnog perioda (GUID).")] Guid periodId,
         [Description("Tip izvještaja: BalanceSheet ili IncomeStatement.")] StatementType tipIzvjestaja,
         [Description("Opcioni Id uporednog perioda (GUID).")] Guid? uporedniPeriodId = null,
+        [Description("Ako je true, negativan saldo bankovnih računa (overdraft) reklasifikuje u kratkoročne finansijske obaveze.")] bool? reklasifikujMinusGotovine = null,
         CancellationToken ct = default) =>
-        runner.RunAsync("generisi_izvjestaj", new { firmaId, periodId, tipIzvjestaja, uporedniPeriodId },
-            () => engine.CreateDraftSnapshotAsync(new GenerateSnapshotRequest(firmaId, periodId, tipIzvjestaja, uporedniPeriodId), ct), ct);
+        runner.RunAsync("generisi_izvjestaj", new { firmaId, periodId, tipIzvjestaja, uporedniPeriodId, reklasifikujMinusGotovine },
+            () => engine.CreateDraftSnapshotAsync(new GenerateSnapshotRequest(firmaId, periodId, tipIzvjestaja, uporedniPeriodId, reklasifikujMinusGotovine), ct), ct);
+
+    [McpMirrors(typeof(ReportsController), nameof(ReportsController.DeleteSnapshot))]
+    [HasPermission(BilansPermissions.ReportsAssignedGenerate)]
+    [McpServerTool(Name = "obrisi_nacrt_izvjestaja", ReadOnly = false, Destructive = true, Title = "Obriši nacrt izvještaja")]
+    [Description("Briše jedan sačuvani nacrt finansijskog izvještaja (status Draft). Finalizovani izvještaji su trajno zaštićeni i ne mogu se obrisati. UVIJEK traži izričitu potvrdu korisnika prije brisanja.")]
+    public Task<string> ObrisiNacrtIzvjestaja(
+        [Description("Id sačuvanog nacrta izvještaja (GUID).")] Guid izvjestajId,
+        CancellationToken ct = default) =>
+        runner.RunAsync("obrisi_nacrt_izvjestaja", new { izvjestajId }, () => engine.DeleteSnapshotAsync(izvjestajId, ct), ct);
 
     [McpMirrors(typeof(ReportsController), nameof(ReportsController.Finalize))]
     [HasPermission(BilansPermissions.ReportsAssignedApprove)]

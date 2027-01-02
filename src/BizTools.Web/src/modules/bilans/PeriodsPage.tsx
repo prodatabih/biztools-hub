@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ApiError, apiFetch, BulkCreatePeriodsResult, CurrentUser, FiscalPeriodItem } from './api';
+import { ApiError, apiFetch, BulkCreatePeriodsResult, BulkDeletePeriodsResult, CurrentUser, FiscalPeriodItem } from './api';
 import { hasPermission, P } from './api';
 import { useTenant } from '../../core/lib/tenant';
 import { formatDateTime } from '../../core/lib/format';
@@ -97,10 +97,14 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
   const [unlockTarget, setUnlockTarget] = useState<FiscalPeriodItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FiscalPeriodItem | null>(null);
   const [forceDeleteTarget, setForceDeleteTarget] = useState<{ period: FiscalPeriodItem; message: string } | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkDeleteConfirmOpen, setBulkDeleteConfirmOpen] = useState(false);
+  const [bulkForceDeleteMessage, setBulkForceDeleteMessage] = useState<string | null>(null);
 
   useEffect(() => {
     setNotice(null);
     setFormError(null);
+    setSelectedIds(new Set());
   }, [tenantId]);
 
   const periodsQuery = useQuery({
@@ -108,6 +112,46 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
     enabled: Boolean(tenantId),
     queryFn: () => apiFetch<FiscalPeriodItem[]>(`/api/v1/bilans/periods?tenantId=${tenantId}`),
   });
+
+  const openPeriods = useMemo(
+    () => (periodsQuery.data ?? []).filter((p) => p.status === 'Open'),
+    [periodsQuery.data],
+  );
+
+  useEffect(() => {
+    if (!periodsQuery.data) return;
+    const validOpen = new Set(openPeriods.map((p) => p.id));
+    setSelectedIds((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach((id) => {
+        if (validOpen.has(id)) next.add(id);
+        else changed = true;
+      });
+      return changed ? next : prev;
+    });
+  }, [periodsQuery.data, openPeriods]);
+
+  const selectedPeriods = useMemo(
+    () => openPeriods.filter((p) => selectedIds.has(p.id)),
+    [openPeriods, selectedIds],
+  );
+
+  const allOpenSelected = openPeriods.length > 0 && selectedPeriods.length === openPeriods.length;
+
+  const togglePeriod = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleAllOpen = () => {
+    if (allOpenSelected) setSelectedIds(new Set());
+    else setSelectedIds(new Set(openPeriods.map((p) => p.id)));
+  };
 
   const handleFrequencyChange = (next: PeriodFrequency) => {
     setFrequency(next);
@@ -221,6 +265,47 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
     },
   });
 
+  const bulkDeleteMutation = useMutation({
+    mutationFn: ({ periodIds, force, reason }: { periodIds: string[]; force: boolean; reason?: string }) =>
+      apiFetch<BulkDeletePeriodsResult>('/api/v1/bilans/periods/bulk-delete', {
+        method: 'POST',
+        body: JSON.stringify({
+          tenantId,
+          periodIds,
+          force,
+          reason: reason ?? null,
+        }),
+      }),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['periods', tenantId] });
+      qc.invalidateQueries({ queryKey: ['ledger-entries'] });
+      qc.invalidateQueries({ queryKey: ['trial-balance'] });
+      qc.invalidateQueries({ queryKey: ['statement'] });
+      qc.invalidateQueries({ queryKey: ['snapshots'] });
+      setBulkDeleteConfirmOpen(false);
+      setBulkForceDeleteMessage(null);
+      setSelectedIds(new Set());
+      const skippedNote =
+        res.skippedMessages.length > 0 ? ` (${res.skippedMessages.join(' ')})` : '';
+      setNotice({
+        tone: 'good',
+        text: `✓ Obrisano ${res.deletedCount} fiskalnih perioda${skippedNote}.`,
+      });
+    },
+    onError: (err, vars) => {
+      setBulkDeleteConfirmOpen(false);
+      if (err instanceof ApiError && err.code === 'PERIODS_HAVE_DATA' && !vars.force) {
+        setBulkForceDeleteMessage(err.message);
+        return;
+      }
+      setBulkForceDeleteMessage(null);
+      setNotice({
+        tone: 'bad',
+        text: err instanceof ApiError ? err.message : 'Masovno brisanje perioda nije uspjelo.',
+      });
+    },
+  });
+
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
@@ -245,15 +330,25 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
           title={`Fiskalni periodi${activeTenant ? ` — ${activeTenant.name}` : ''}`}
           actions={
             canLock && tenantId ? (
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setFormError(null);
-                  setModalOpen(true);
-                }}
-              >
-                Otvori periode
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedPeriods.length > 0 && (
+                  <Button
+                    variant="secondary"
+                    onClick={() => setBulkDeleteConfirmOpen(true)}
+                  >
+                    Obriši odabrane ({selectedPeriods.length})
+                  </Button>
+                )}
+                <Button
+                  variant="primary"
+                  onClick={() => {
+                    setFormError(null);
+                    setModalOpen(true);
+                  }}
+                >
+                  Otvori periode
+                </Button>
+              </div>
             ) : undefined
           }
         />
@@ -280,6 +375,18 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
           <Table>
             <thead>
               <tr>
+                {canLock && (
+                  <Th className="w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Označi sve otvorene periode"
+                      checked={allOpenSelected}
+                      disabled={openPeriods.length === 0}
+                      onChange={toggleAllOpen}
+                      className="h-4 w-4 rounded border-rule-strong text-accent focus:ring-accent"
+                    />
+                  </Th>
+                )}
                 <Th>Period</Th>
                 <Th numeric>Godina</Th>
                 <Th>Tip</Th>
@@ -291,6 +398,21 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
             <tbody>
               {periodsQuery.data.map((p) => (
                 <Tr key={p.id}>
+                  {canLock && (
+                    <Td className="w-10">
+                      {p.status === 'Open' ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`Označi period ${p.label}`}
+                          checked={selectedIds.has(p.id)}
+                          onChange={() => togglePeriod(p.id)}
+                          className="h-4 w-4 rounded border-rule-strong text-accent focus:ring-accent"
+                        />
+                      ) : (
+                        <span className="text-xs text-ink-faint" title="Zaključani period se ne može obrisati">—</span>
+                      )}
+                    </Td>
+                  )}
                   <Td className="font-medium">{p.label}</Td>
                   <Td numeric>{p.year}</Td>
                   <Td>{p.month === 0 ? 'Godišnji' : 'Mjesečni'}</Td>
@@ -457,6 +579,37 @@ export function PeriodsPage({ user }: { user: CurrentUser }) {
         onConfirm={(reason) =>
           forceDeleteTarget &&
           deleteMutation.mutate({ period: forceDeleteTarget.period, force: true, reason })
+        }
+      />
+
+      <ConfirmDialog
+        open={bulkDeleteConfirmOpen}
+        title={`Masovno brisanje perioda (${selectedPeriods.length})`}
+        message={`Da li ste sigurni da želite obrisati ${selectedPeriods.length} odabranih perioda: ${selectedPeriods.slice(0, 8).map((p) => p.label).join(', ')}${selectedPeriods.length > 8 ? ` i još ${selectedPeriods.length - 8}` : ''}?`}
+        confirmLabel={`Obriši odabrane (${selectedPeriods.length})`}
+        busy={bulkDeleteMutation.isPending}
+        onCancel={() => setBulkDeleteConfirmOpen(false)}
+        onConfirm={() =>
+          bulkDeleteMutation.mutate({
+            periodIds: selectedPeriods.map((p) => p.id),
+            force: false,
+          })
+        }
+      />
+
+      <ReasonDialog
+        open={Boolean(bulkForceDeleteMessage)}
+        title="Potvrda masovnog brisanja perioda sa podacima"
+        message={bulkForceDeleteMessage ?? ''}
+        confirmLabel={`Obriši periode i podatke (${selectedPeriods.length})`}
+        busy={bulkDeleteMutation.isPending}
+        onCancel={() => setBulkForceDeleteMessage(null)}
+        onConfirm={(reason) =>
+          bulkDeleteMutation.mutate({
+            periodIds: selectedPeriods.map((p) => p.id),
+            force: true,
+            reason,
+          })
         }
       />
     </>
