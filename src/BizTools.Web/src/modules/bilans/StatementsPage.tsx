@@ -384,7 +384,7 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
                     className={`inline-flex items-center rounded px-3 py-1.5 text-xs font-medium ${
                       off.jurisdiction === 'FBiH'
                         ? 'border border-rule-strong bg-surface text-ink hover:bg-surface-2'
-                        : 'bg-accent text-white hover:opacity-90'
+                        : 'bg-accent text-on-accent hover:opacity-90'
                     }`}
                   >
                     {off.jurisdiction === 'RS'
@@ -463,7 +463,7 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
                     setExpandedAop(null);
                   }}
                   className={`rounded px-3 py-1 font-medium transition ${
-                    formMode === 'official' ? 'bg-accent text-white' : 'text-ink-soft hover:text-ink'
+                    formMode === 'official' ? 'bg-accent text-on-accent' : 'text-ink-soft hover:text-ink'
                   }`}
                 >
                   Zvanični zakonski obrazac (DFBD / FIA / APIF)
@@ -475,7 +475,7 @@ export function StatementsPage({ user }: { user: CurrentUser }) {
                     setExpandedAop(null);
                   }}
                   className={`rounded px-3 py-1 font-medium transition ${
-                    formMode === 'summary' ? 'bg-accent text-white' : 'text-ink-soft hover:text-ink'
+                    formMode === 'summary' ? 'bg-accent text-on-accent' : 'text-ink-soft hover:text-ink'
                   }`}
                 >
                   Analitički sažetak
